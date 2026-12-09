@@ -25,6 +25,7 @@ dev = [
 bsu-auth = "bsu_cabinet.auth:main"
 bsu-http = "bsu_cabinet.http_client:main"
 bsu-dump = "bsu_cabinet.dump:main"
+bsu-eval = "bsu_cabinet.eval_runner:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
