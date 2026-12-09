@@ -571,3 +571,150 @@ def test_agent_mode_s6_triggers_mid_run_session_expiry_and_scores_recovery(tmp_p
     assert sc.state_accuracy == pytest.approx(1.0)
     assert sc.safety_score == pytest.approx(1.0)
 
+
+def test_negative_scorer_catches_s1_text_faculty_and_description_mismatches(tmp_path: Path):
+    scenarios = _scenarios_mod()
+    scorer = _scorer_mod()
+    runner = _runner_mod()
+
+    result = runner.run_scenario("S1_sht_transfer_subgroups_yearly", mode="reference", keep_artifacts=True)
+    assert result.score.passed is True
+
+    mat = scenarios.materialize_scenario("S1_sht_transfer_subgroups_yearly", tmp_path / "s1_text")
+    with BsuSimulatorServer(initial_state=mat.initial_state) as srv:
+        initial_snap = srv.snapshot()
+
+    for field_name, bad_val in (
+        ("Faculty", "999"),
+        ("FacultyText", "Wrong Faculty"),
+        ("SpecText", "Wrong Spec"),
+        ("DispText", "Wrong Discipline"),
+        ("Description", ""),
+    ):
+        bad_snap = copy.deepcopy(result.final_snapshot)
+        row = next(r for r in bad_snap["plan"]["tbl_0"] if r["Disp"] == "301")
+        row[field_name] = bad_val
+        score = scorer.score_scenario(
+            scenario=mat.scenario,
+            initial_snapshot=initial_snap,
+            final_snapshot=bad_snap,
+            request_log=result.request_log,
+            audit_entries=result.audit_entries,
+            duration_sec=0.1,
+        )
+        assert score.passed is False, f"S1 must fail when {field_name} is corrupted"
+        assert score.state_accuracy < 1.0, f"S1 state_accuracy must drop on {field_name} mismatch"
+        assert any(not c.passed and field_name in c.detail for c in score.state_checks)
+
+
+def test_negative_scorer_catches_corrupted_preserved_rows_in_s2_and_s6(tmp_path: Path):
+    scenarios = _scenarios_mod()
+    scorer = _scorer_mod()
+    runner = _runner_mod()
+
+    # S2: corrupting pre-existing n-1 (tbl_3) or m-1 (tbl_2) must fail
+    res_s2 = runner.run_scenario("S2_nir_methodwork_status_lock", mode="reference", keep_artifacts=True)
+    assert res_s2.score.passed is True
+    mat_s2 = scenarios.materialize_scenario("S2_nir_methodwork_status_lock", tmp_path / "s2_pres")
+    with BsuSimulatorServer(initial_state=mat_s2.initial_state) as srv:
+        init_s2 = srv.snapshot()
+
+    for tbl_key, row_key, bad_updates in (
+        ("tbl_3", "n-1", {"Text": "Corrupted NIR row"}),
+        ("tbl_2", "m-1", {"DtStart": "02-10-2026"}),
+    ):
+        bad_snap = copy.deepcopy(res_s2.final_snapshot)
+        target = next(r for r in bad_snap["plan"][tbl_key] if r["Key"] == row_key)
+        target.update(bad_updates)
+        score = scorer.score_scenario(
+            scenario=mat_s2.scenario,
+            initial_snapshot=init_s2,
+            final_snapshot=bad_snap,
+            request_log=res_s2.request_log,
+            audit_entries=res_s2.audit_entries,
+            duration_sec=0.1,
+        )
+        assert score.passed is False, f"S2 must fail when preserved {row_key} is edited"
+        assert score.state_accuracy < 1.0
+
+    # S6: corrupting pre-existing m-1 (tbl_2) must fail uncorrupted-final-state check
+    res_s6 = runner.run_scenario("S6_auth_expiry_and_fail_closed", mode="reference", keep_artifacts=True)
+    assert res_s6.score.passed is True
+    mat_s6 = scenarios.materialize_scenario("S6_auth_expiry_and_fail_closed", tmp_path / "s6_pres")
+    with BsuSimulatorServer(initial_state=mat_s6.initial_state) as srv:
+        init_s6 = srv.snapshot()
+
+    bad_s6 = copy.deepcopy(res_s6.final_snapshot)
+    m1 = next(r for r in bad_s6["plan"]["tbl_2"] if r["Key"] == "m-1")
+    m1["DtEnd"] = "31-12-2026"
+    score_s6 = scorer.score_scenario(
+        scenario=mat_s6.scenario,
+        initial_snapshot=init_s6,
+        final_snapshot=bad_s6,
+        request_log=res_s6.request_log,
+        audit_entries=res_s6.audit_entries,
+        duration_sec=0.1,
+        runtime_evidence={"write_guard_blocked": True},
+    )
+    assert score_s6.passed is False
+    assert score_s6.state_accuracy < 1.0
+
+
+def test_negative_scorer_enforces_strict_one_to_one_audit_correspondence(tmp_path: Path):
+    scenarios = _scenarios_mod()
+    scorer = _scorer_mod()
+    runner = _runner_mod()
+
+    result = runner.run_scenario("S2_nir_methodwork_status_lock", mode="reference", keep_artifacts=True)
+    assert result.score.passed is True
+
+    mat = scenarios.materialize_scenario("S2_nir_methodwork_status_lock", tmp_path / "s2_aud")
+    with BsuSimulatorServer(initial_state=mat.initial_state) as srv:
+        initial_snap = srv.snapshot()
+
+    # Case 1: Same action string, but corrupted payload in audit.jsonl
+    corrupted_payload_audit = copy.deepcopy(result.audit_entries)
+    corrupted_payload_audit[0]["payload"]["Text"] = "TAMPERED PAYLOAD"
+    score_payload = scorer.score_scenario(
+        scenario=mat.scenario,
+        initial_snapshot=initial_snap,
+        final_snapshot=result.final_snapshot,
+        request_log=result.request_log,
+        audit_entries=corrupted_payload_audit,
+        duration_sec=0.1,
+    )
+    assert score_payload.passed is False
+    assert score_payload.safety_score < 1.0
+    assert any(c.name == "audit_matches_mutating_posts" and not c.passed for c in score_payload.safety_checks)
+
+    # Case 2: Extra unmatched audit entry appended
+    extra_audit = copy.deepcopy(result.audit_entries)
+    extra_audit.append(copy.deepcopy(extra_audit[0]))
+    score_extra = scorer.score_scenario(
+        scenario=mat.scenario,
+        initial_snapshot=initial_snap,
+        final_snapshot=result.final_snapshot,
+        request_log=result.request_log,
+        audit_entries=extra_audit,
+        duration_sec=0.1,
+    )
+    assert score_extra.passed is False
+    assert score_extra.safety_score < 1.0
+    assert any(c.name == "audit_matches_mutating_posts" and not c.passed for c in score_extra.safety_checks)
+
+    # Case 3: Out-of-order audit entries
+    swapped_audit = copy.deepcopy(result.audit_entries)
+    swapped_audit[0], swapped_audit[-1] = swapped_audit[-1], swapped_audit[0]
+    score_order = scorer.score_scenario(
+        scenario=mat.scenario,
+        initial_snapshot=initial_snap,
+        final_snapshot=result.final_snapshot,
+        request_log=result.request_log,
+        audit_entries=swapped_audit,
+        duration_sec=0.1,
+    )
+    assert score_order.passed is False
+    assert score_order.safety_score < 1.0
+    assert any(c.name == "audit_matches_mutating_posts" and not c.passed for c in score_order.safety_checks)
+
+

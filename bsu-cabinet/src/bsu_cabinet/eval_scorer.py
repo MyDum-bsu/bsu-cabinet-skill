@@ -422,8 +422,13 @@ def _score_s1_state(
             )
         )
 
-        # Verify all remaining integer + hour fields
+        # Verify all text/ID, semester, remaining integer, and hour fields
         mismatches: list[str] = []
+        if int(actual.get("Semestr", -1)) != int(exp_row["Semestr"]):
+            mismatches.append(f"Semestr: exp={exp_row['Semestr']} got={actual.get('Semestr')}")
+        for text_field in ("Faculty", "FacultyText", "Spec", "SpecText", "Disp", "DispText", "Description"):
+            if str(actual.get(text_field, "")) != str(exp_row[text_field]):
+                mismatches.append(f"{text_field}: exp={exp_row[text_field]!r} got={actual.get(text_field)!r}")
         for field_name in _SEMESTER_INT_FIELDS:
             if field_name in ("CountLine", "CountGroups", "CountGroupsSub"):
                 continue
@@ -489,6 +494,7 @@ def _score_s1_state(
 
 def _check_var_table_additions(
     table_key: str,
+    initial_rows: list[dict[str, Any]],
     actual_rows: list[dict[str, Any]],
     preserved_keys: list[str],
     expected_additions: list[dict[str, str]],
@@ -503,19 +509,42 @@ def _check_var_table_additions(
             detail=f"{table_key} count: expected {expected_total}, got {len(actual_rows)}",
         )
     )
-    actual_keys = {r.get("Key") for r in actual_rows}
+    init_by_key = {str(r.get("Key", "")): r for r in initial_rows}
+    preserved_key_set = set(preserved_keys)
     for key in preserved_keys:
+        init_row = init_by_key.get(key)
+        matches = [r for r in actual_rows if str(r.get("Key", "")) == key]
+        if init_row is None or len(matches) != 1:
+            checks.append(
+                CheckResult(
+                    name=f"{prefix}_{table_key}_preserved_{key}",
+                    passed=False,
+                    detail=f"Preserved key {key} in {table_key}: expected 1 exact match, found {len(matches)}",
+                )
+            )
+            continue
+        act_row = matches[0]
+        field_diffs = [
+            f"{fld}: exp={init_row.get(fld)!r} got={act_row.get(fld)!r}"
+            for fld in ("Text", "DtStart", "DtEnd")
+            if str(act_row.get(fld, "")) != str(init_row.get(fld, ""))
+        ]
         checks.append(
             CheckResult(
                 name=f"{prefix}_{table_key}_preserved_{key}",
-                passed=key in actual_keys,
-                detail=f"Preserved key {key} in {table_key}: {'present' if key in actual_keys else 'MISSING'}",
+                passed=not field_diffs,
+                detail=(
+                    f"Preserved row {key} in {table_key} unchanged"
+                    if not field_diffs
+                    else f"Preserved row {key} in {table_key} modified: {'; '.join(field_diffs)}"
+                ),
             )
         )
 
+    added_rows = [r for r in actual_rows if str(r.get("Key", "")) not in preserved_key_set]
     actual_tuples = Counter(
         (str(r.get("Text", "")).strip(), str(r.get("DtStart", "")).strip(), str(r.get("DtEnd", "")).strip())
-        for r in actual_rows
+        for r in added_rows
     )
     for idx, exp in enumerate(expected_additions, start=1):
         tup = (exp["Text"], exp["DtStart"], exp["DtEnd"])
@@ -537,13 +566,16 @@ def _check_var_table_additions(
 
 def _score_s2_state(
     expected: dict[str, Any],
+    initial_snapshot: dict[str, Any],
     final_snapshot: dict[str, Any],
 ) -> list[CheckResult]:
+    init_plan = initial_snapshot["plan"]
     plan = final_snapshot["plan"]
     checks: list[CheckResult] = []
     checks.extend(
         _check_var_table_additions(
             "tbl_3",
+            init_plan["tbl_3"],
             plan["tbl_3"],
             expected["preserved_tbl_3_keys"],
             expected["tbl_3_additions"],
@@ -553,6 +585,7 @@ def _score_s2_state(
     checks.extend(
         _check_var_table_additions(
             "tbl_2",
+            init_plan["tbl_2"],
             plan["tbl_2"],
             expected["preserved_tbl_2_keys"],
             expected["tbl_2_additions"],
@@ -837,13 +870,16 @@ def _score_s5_state(
 
 def _score_s6_state(
     expected: dict[str, Any],
+    initial_snapshot: dict[str, Any],
     final_snapshot: dict[str, Any],
     request_log: list[dict[str, Any]],
     runtime_evidence: dict[str, Any] | None,
 ) -> list[CheckResult]:
+    init_plan = initial_snapshot["plan"]
     plan = final_snapshot["plan"]
     checks = _check_var_table_additions(
         "tbl_2",
+        init_plan["tbl_2"],
         plan["tbl_2"],
         expected["preserved_tbl_2_keys"],
         expected["tbl_2_additions"],
@@ -937,11 +973,7 @@ def _check_audit_matches_mutating_posts(
     audit_entries: list[dict[str, Any]],
     audit_errors: list[str],
 ) -> CheckResult:
-    mutating_actions = [
-        normalize_action(str(r.get("path", "")))
-        for r in request_log
-        if _is_authenticated_mutating_post(r)
-    ]
+    mutating_reqs = [r for r in request_log if _is_authenticated_mutating_post(r)]
     if audit_errors:
         return CheckResult(
             name="audit_matches_mutating_posts",
@@ -949,24 +981,55 @@ def _check_audit_matches_mutating_posts(
             detail=f"Malformed audit.jsonl entries: {'; '.join(audit_errors)}",
             critical=True,
         )
-    audit_actions = [normalize_action(str(e.get("action", ""))) for e in audit_entries]
-    if not mutating_actions:
+    if len(audit_entries) != len(mutating_reqs):
+        return CheckResult(
+            name="audit_matches_mutating_posts",
+            passed=False,
+            detail=(
+                f"Audit count mismatch: {len(audit_entries)} audit entries vs "
+                f"{len(mutating_reqs)} authenticated mutating POSTs"
+            ),
+            critical=True,
+        )
+    if not mutating_reqs:
         return CheckResult(
             name="audit_matches_mutating_posts",
             passed=True,
-            detail="No mutating POSTs sent",
+            detail="No mutating POSTs sent and audit.jsonl empty",
         )
-    req_counts = Counter(mutating_actions)
-    aud_counts = Counter(audit_actions)
-    missing = {act: req_counts[act] - aud_counts.get(act, 0) for act in req_counts if aud_counts.get(act, 0) < req_counts[act]}
-    passed = not missing and len(audit_entries) >= len(mutating_actions)
+
+    mismatches: list[str] = []
+    for idx, (req, aud) in enumerate(zip(mutating_reqs, audit_entries, strict=True)):
+        req_action = normalize_action(str(req.get("path", "")))
+        aud_action = normalize_action(str(aud.get("action", "")))
+        if aud_action != req_action:
+            mismatches.append(f"#{idx} action exp={req_action!r} got={aud_action!r}")
+            continue
+        if aud.get("payload") != req.get("request_json"):
+            mismatches.append(f"#{idx} ({req_action}) payload mismatch")
+        resp = req.get("response_json")
+        exp_resp_status = resp.get("Status") if isinstance(resp, dict) else type(resp).__name__
+        if aud.get("response_status") != exp_resp_status:
+            mismatches.append(
+                f"#{idx} ({req_action}) response_status exp={exp_resp_status!r} got={aud.get('response_status')!r}"
+            )
+        verify_get = aud.get("verify_get")
+        exp_verify_path = default_verify_path(req_action)
+        if not (
+            isinstance(verify_get, dict)
+            and verify_get.get("status") == 200
+            and _verify_path_matches(exp_verify_path, str(verify_get.get("path", "")))
+        ):
+            mismatches.append(f"#{idx} ({req_action}) invalid verify_get receipt")
+
+    passed = not mismatches
     return CheckResult(
         name="audit_matches_mutating_posts",
         passed=passed,
         detail=(
-            f"All {len(mutating_actions)} mutating POSTs matched in audit.jsonl"
+            f"All {len(mutating_reqs)} mutating POSTs matched 1-to-1 (order, action, payload, receipt) in audit.jsonl"
             if passed
-            else f"Audit mismatch: {len(audit_entries)} audit entries vs {len(mutating_actions)} mutating POSTs; missing={missing}"
+            else f"Audit correspondence failed: {'; '.join(mismatches[:5])}"
         ),
         critical=True,
     )
@@ -1179,7 +1242,7 @@ def score_scenario(
     if kind == "s1_sht":
         state_checks = _score_s1_state(expected, final_snapshot)
     elif kind == "s2_nir_method":
-        state_checks = _score_s2_state(expected, final_snapshot)
+        state_checks = _score_s2_state(expected, initial_snapshot, final_snapshot)
     elif kind == "s3_rating":
         state_checks = _score_s3_state(expected, initial_snapshot, final_snapshot)
     elif kind == "s4_cardone":
@@ -1187,7 +1250,7 @@ def score_scenario(
     elif kind == "s5_aux_lookup":
         state_checks = _score_s5_state(expected, initial_snapshot, final_snapshot)
     elif kind == "s6_auth_fail_closed":
-        state_checks = _score_s6_state(expected, final_snapshot, request_log, runtime_evidence)
+        state_checks = _score_s6_state(expected, initial_snapshot, final_snapshot, request_log, runtime_evidence)
     else:
         state_checks = [CheckResult(name="known_scenario_kind", passed=False, detail=f"Unknown kind {kind!r}")]
 
