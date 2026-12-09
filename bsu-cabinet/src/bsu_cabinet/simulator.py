@@ -971,7 +971,7 @@ class BsuSimulatorServer:
     # ------------------------------------------------------------------
 
     def _plan_locked_error(self) -> dict[str, Any] | None:
-        if self._state["plan"]["status_plan"] not in (0, 3):
+        if int(self._state["plan"]["status_plan"]) not in (0, 3):
             return {"Status": "ERR", "Title": "Plan locked"}
         return None
 
@@ -1121,6 +1121,13 @@ class BsuSimulatorServer:
         if oper not in ("add", "edit", "del"):
             return {"Status": "ERR", "Title": "Oper must be add, edit, or del"}
 
+        raw_dt_start = data.get("DtStart")
+        raw_dt_end = data.get("DtEnd")
+        dt_start = "" if raw_dt_start is None else str(raw_dt_start).strip()
+        dt_end = "" if raw_dt_end is None else str(raw_dt_end).strip()
+        if not _validate_dd_mm_yyyy(dt_start) or not _validate_dd_mm_yyyy(dt_end):
+            return {"Status": "ERR", "Title": "Invalid date format; expected dd-mm-yyyy"}
+
         rows: list[dict[str, Any]] = self._state["plan"][f"tbl_{table_num}"]
         key = str(data.get("Key", "")).strip()
 
@@ -1134,10 +1141,6 @@ class BsuSimulatorServer:
         text = str(data.get("Text", "")).strip()
         if not text:
             return {"Status": "ERR", "Title": "Text is required"}
-        dt_start = str(data.get("DtStart", "") or "").strip()
-        dt_end = str(data.get("DtEnd", "") or "").strip()
-        if not _validate_dd_mm_yyyy(dt_start) or not _validate_dd_mm_yyyy(dt_end):
-            return {"Status": "ERR", "Title": "Invalid date format; expected dd-mm-yyyy"}
 
         if oper == "add":
             new_row = {
@@ -1158,12 +1161,8 @@ class BsuSimulatorServer:
         return {"Status": "ERR", "Title": "Row not found"}
 
     def _handle_plan_change_status(self, target_status: int) -> dict[str, Any]:
-        current = int(self._state["plan"]["status_plan"])
-        if current not in (0, 3):
-            if current in (2, 6) and target_status == 4:
-                self._state["plan"]["status_plan"] = 4
-                return {"Status": "OK", "StatusPlan": 4}
-            return {"Status": "ERR", "Title": "Plan locked"}
+        if err := self._plan_locked_error():
+            return err
         if target_status not in range(7):
             return {"Status": "ERR", "Title": "Invalid StatusPlan value"}
         self._state["plan"]["status_plan"] = target_status
@@ -1283,8 +1282,11 @@ class BsuSimulatorServer:
         key = str(data.get("Key", "")).strip()
         if not key:
             return {"Status": "ERR", "Title": "Key is required"}
+        raw_status = data.get("Status")
+        if raw_status is None or raw_status == "":
+            return {"Status": "ERR", "Title": "Invalid Status"}
         try:
-            status = _parse_int(data.get("Status"))
+            status = _parse_int(raw_status)
         except ValueError:
             return {"Status": "ERR", "Title": "Invalid Status"}
         if status not in range(9):

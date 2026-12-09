@@ -277,13 +277,30 @@ def test_personal_plan_crud_totals_and_bsu_dump_html(
         )
         assert res_all_full["response"]["Status"] == "OK"
 
-        # Verify tbl-2, tbl-3, tbl-4, tbl-5 CRUD + dd-mm-yyyy date validation.
+        # Verify tbl-2, tbl-3, tbl-4, tbl-5 CRUD + dd-mm-yyyy date validation (for add, edit, and del).
         bad_date = client.post(
             "Teacher/PersonalPlanSaveTable",
             {"Table": 3, "Key": "", "Text": "Bad date NIR", "Oper": "add", "DtStart": "2026-09-01", "DtEnd": ""},
             apply=True,
         )
         assert bad_date["response"]["Status"] == "ERR"
+
+        snap_before_bad_del = srv.snapshot()
+        bad_del_start = client.post(
+            "Teacher/PersonalPlanSaveTable",
+            {"Table": 3, "Key": "n-1", "Text": "", "Oper": "del", "DtStart": "2026-09-01", "DtEnd": ""},
+            apply=True,
+        )
+        assert bad_del_start["response"]["Status"] == "ERR"
+        assert srv.snapshot()["plan"]["tbl_3"] == snap_before_bad_del["plan"]["tbl_3"]
+
+        bad_del_end = client.post(
+            "Teacher/PersonalPlanSaveTable",
+            {"Table": 3, "Key": "n-1", "Text": "", "Oper": "del", "DtStart": "", "DtEnd": "2027/06/30"},
+            apply=True,
+        )
+        assert bad_del_end["response"]["Status"] == "ERR"
+        assert srv.snapshot()["plan"]["tbl_3"] == snap_before_bad_del["plan"]["tbl_3"]
 
         for tbl_num in (2, 3, 4, 5):
             dt_start = "01-10-2026" if tbl_num in (2, 3) else ""
@@ -345,6 +362,41 @@ def test_personal_plan_status_1_locks_all_plan_mutations(tmp_path: Path, monkeyp
             assert res["response"] == {"Status": "ERR", "Title": "Plan locked"}, f"Expected lock on {action}"
 
         assert srv.snapshot() == snap_locked
+
+
+@pytest.mark.parametrize("locked_status", [1, 2, 4, 5, 6])
+def test_personal_plan_locked_for_all_statuses_outside_0_and_3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked_status: int
+):
+    BsuSimulatorServer = _simulator_class()
+    with BsuSimulatorServer(initial_state={"plan": {"status_plan": locked_status}}) as srv:
+        _authenticate(monkeypatch, tmp_path, srv.url)
+        client = http_client.BsuHttpClient()
+        snap_before = srv.snapshot()
+
+        for target in (0, 1, 3, 4):
+            res = client.post(f"Teacher/PersonalPlanChangeStatus/{target}", {}, apply=True)
+            assert res["response"] == {"Status": "ERR", "Title": "Plan locked"}
+
+        save_res = client.post(
+            "Teacher/PersonalPlanSaveTable",
+            {"Table": 3, "Key": "n-1", "Text": "", "Oper": "del", "DtStart": "", "DtEnd": ""},
+            apply=True,
+        )
+        assert save_res["response"] == {"Status": "ERR", "Title": "Plan locked"}
+        assert srv.snapshot() == snap_before
+        assert srv.snapshot()["plan"]["status_plan"] == locked_status
+
+
+def test_personal_plan_status_3_remains_editable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    BsuSimulatorServer = _simulator_class()
+    with BsuSimulatorServer(initial_state={"plan": {"status_plan": 3}}) as srv:
+        _authenticate(monkeypatch, tmp_path, srv.url)
+        client = http_client.BsuHttpClient()
+
+        res = client.post("Teacher/PersonalPlanChangeStatus/1", {}, apply=True)
+        assert res["response"] == {"Status": "OK", "StatusPlan": 1}
+        assert srv.snapshot()["plan"]["status_plan"] == 1
 
 
 def test_rating_pts_points_rate_independent_section_locks_and_b3_tracking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
