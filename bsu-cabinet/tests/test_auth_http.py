@@ -153,3 +153,71 @@ def test_cli_blocks_write_with_exit_code_2(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("BSU_STATE_DIR", str(tmp_path))
     rc = http_client.main(["post", "RatingPTS/DataInputSave", "--data", '{"Key":"1.1.3"}'])
     assert rc == 2
+
+
+def test_base_url_helper_resolves_env_dynamically(monkeypatch):
+    monkeypatch.delenv("BSU_BASE_URL", raising=False)
+    assert hasattr(auth, "DEFAULT_BASE_URL")
+    assert hasattr(auth, "base_url")
+    assert auth.DEFAULT_BASE_URL == "https://teacher-cabinet.bsu.by"
+    assert auth.base_url() == "https://teacher-cabinet.bsu.by"
+
+    monkeypatch.setenv("BSU_BASE_URL", "http://127.0.0.1:8123/")
+    assert auth.base_url() == "http://127.0.0.1:8123"
+
+    monkeypatch.setenv("BSU_BASE_URL", "https://mirror.bsu.local:8443///")
+    assert auth.base_url() == "https://mirror.bsu.local:8443"
+
+
+def test_cookie_fallback_domain_derived_from_base_url(tmp_path: Path, monkeypatch):
+    cookie_file = tmp_path / "cookies.json"
+    monkeypatch.setenv("BSU_BASE_URL", "http://127.0.0.1:8123/")
+    auth.save_cookies([{"name": "ASP.NET_SessionId", "value": "tok123"}], cookie_file)
+    saved = json.loads(cookie_file.read_text(encoding="utf-8"))
+    assert saved["base_url"] == "http://127.0.0.1:8123"
+
+    jar = auth.load_cookie_jar(cookie_file)
+    cookies = list(jar)
+    assert len(cookies) == 1
+    assert cookies[0].domain == "127.0.0.1"
+    assert cookies[0].secure is False
+
+    monkeypatch.setenv("BSU_BASE_URL", "https://portal.example.test:8443")
+    jar_https = auth.load_cookie_jar(cookie_file)
+    cookies_https = list(jar_https)
+    assert len(cookies_https) == 1
+    assert cookies_https[0].domain == "portal.example.test"
+    assert cookies_https[0].secure is True
+
+
+def test_http_client_uses_dynamic_bsu_base_url_when_none(tmp_path: Path, fake_server, monkeypatch):
+    base_url, handler = fake_server
+    monkeypatch.setenv("BSU_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("BSU_BASE_URL", f"{base_url}/")
+
+    client = http_client.BsuHttpClient(base_url=None)
+    assert client.base_url == base_url
+    res = client.get("/PersonalCabinet")
+    assert res["status"] == 200
+    assert handler.log_requests[-1][1] == "/PersonalCabinet"
+
+
+def test_card_one_pdf_readonly_while_writes_still_blocked(tmp_path: Path, fake_server, monkeypatch):
+    base_url, handler = fake_server
+    monkeypatch.setenv("BSU_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("BSU_BASE_URL", base_url)
+    client = http_client.BsuHttpClient()
+
+    pdf_res = client.post("Teacher/CardOnePdf", {"Key": "plan-fall-1", "Status": 0})
+    assert pdf_res["mutating"] is False
+    assert pdf_res["response"]["Status"] == "OK"
+
+    for write_action in (
+        "Teacher/CardOneSave",
+        "Teacher/CardOneSaveRemark",
+        "RatingPTS/DataInputSave",
+        "RatingPTS/DataInputStatus",
+        "RatingPTS/DataInputSaveRate",
+    ):
+        with pytest.raises(http_client.WriteBlockedError):
+            client.post(write_action, {"Key": "1"})
