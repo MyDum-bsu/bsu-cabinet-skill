@@ -4,28 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mo-bsu-cabinet"
-version = "0.1.0"
-description = "Автоматизация личного кабинета преподавателя БГУ: карточки занятий и индивидуальный план"
+version = "0.2.0"
+description = "Lightweight HTTP/JSON CLI and skill for BSU teacher cabinet (teacher-cabinet.bsu.by)"
 requires-python = ">=3.12"
 dependencies = [
-    "playwright>=1.40",
     "openpyxl>=3.1",
-    "pyyaml>=6.0",
     "keyring>=24.0",
 ]
 
 [project.optional-dependencies]
+browser = [
+    "playwright>=1.40",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
 ]
 
 [project.scripts]
-mo-cabinet = "bsu_cabinet.cli:main"
-bsu-browser = "bsu_cabinet.browser_cli:main"
+bsu-auth = "bsu_cabinet.auth:main"
+bsu-http = "bsu_cabinet.http_client:main"
+bsu-dump = "bsu_cabinet.dump:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-bsu_cabinet = ["assets/*"]

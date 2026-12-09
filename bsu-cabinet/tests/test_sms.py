@@ -1,11 +1,9 @@
 import sqlite3
 import subprocess
 from shlex import split
-from unittest.mock import Mock
 
 import pytest
-
-from bsu_cabinet import login, sms
+from bsu_cabinet import sms
 
 
 @pytest.mark.parametrize(
@@ -49,30 +47,3 @@ def test_wait_for_code_uses_fresh_cabinet_message_regardless_of_sender(monkeypat
 
     monkeypatch.setattr(sms, "_run", run)
     assert sms.wait_for_code("paired-fixture", since_ms=2000, timeout_s=1) == "0123"
-
-
-def test_login_looks_for_sms_from_before_form_submit(monkeypatch):
-    page = Mock(url="https://teacher-cabinet.bsu.by/Login")
-    submit = page.get_by_text.return_value.first
-    check_sms = Mock(return_value="0123")
-
-    def after_submit():
-        clock.return_value = 1_100_000_000_000
-
-    def after_sms(_page, _code):
-        page.url = "https://teacher-cabinet.bsu.by/PersonalCabinet"
-
-    clock = Mock(return_value=1_000_000_000_000)
-    submit.click.side_effect = after_submit
-    page.wait_for_url = Mock()
-    monkeypatch.setattr(login.time, "time_ns", clock)
-    monkeypatch.setattr(login, "fill_login", Mock())
-    monkeypatch.setattr(login, "wait_text", Mock())
-    monkeypatch.setattr(login, "enter_sms_code", after_sms)
-    available = Mock(return_value=True)
-    monkeypatch.setattr(sms, "adb_available", available)
-    monkeypatch.setattr(sms, "wait_for_code", check_sms)
-
-    assert login.login(page, adb_serial="paired-fixture").endswith("/PersonalCabinet")
-    available.assert_called_once_with("paired-fixture")
-    check_sms.assert_called_once_with("paired-fixture", since_ms=1_000_000)

@@ -1,118 +1,121 @@
-# Карта кабинета teacher-cabinet.bsu.by
+# Карта портала `teacher-cabinet.bsu.by` (все 5 разделов)
 
-Снято 2026-11-19 живой сессией (headless Chrome + auto-SMS).
-Версия приложения: 6.76. JS: `docs/bsu-cabinet/site-js/`.
-Правила выбора данных: [карточки занятий](lesson-card-guide.md),
-[индивидуальный план](individual-plan-guide.md).
+Снято и проверено на живом портале (версия приложения `6.76`, ASP.NET MVC).
+Все API-действия — `POST /<action>` с `Content-Type: application/json; charset=utf-8` (`SendModel` / `Send`).
+Ответ `"NotAuthorize"` или редирект на `/Login`, `/ErrorAccess`, `/TimeOut/*` означает истёкшую сессию.
 
-## Вход
+---
 
-- `GET /Login` → поля: `input[0]` (логин), `input[type=password]`, кнопка «Вход».
-- POST /Login → диалог с экранной клавиатурой 0–9 (DIV'ы внутри `.ui-dialog`,
-  кликабельны только mouse-координатами — overlay блокирует locator.click).
-- Маркер диалога: «Введите число из sms». Код = 4 цифры, поле `.sms-input` (4 окна).
-- После цифр — кнопка «Подтвердить» → POST `/Sms/<code>` → редирект `/PersonalCabinet`.
-- SMS: «Vash kod vxoda v CabinetBSU: NNNN»; номер отправителя меняется.
-- Сессия в профиле Chrome НЕ переживает закрытие контекста (каждый запуск —
-  новый логин; зато auto-SMS делает это бесплатным).
-- Модалка при входе: «Предыдущий сеанс … отключён» — закрывается Escape/Закрыть.
-- Часть функций помечена «доступно только из внутренней сети БГУ»
-  (рейтинговая система ППС); карточки и ИП снаружи работают.
+## 0. Аутентификация и сессия
 
-## Навигация
+| Шаг | Метод и URL | Тело / Ответ |
+|---|---|---|
+| Инициализация сессии | `GET /Login` | Выдаёт `ASP.NET_SessionId` |
+| Проверка логина/пароля | `POST /Login` | `{"UserName": "<login>", "Password": "<pwd>", "TFA": false}` → `{"Status": "SMS", "Title": "<last2digits>"}` или `{"Status": "GO"}` *(шлюз SMS может отвечать 20–40 с, таймаут >= 60 с)* |
+| Подтверждение SMS | `POST /Sms/<4digits>` | Тело `{}` → `{"Status": "OK"}` |
+| Проверка живой сессии | `GET /PersonalCabinet` | `200 OK` без редиректа на `/Login` или `/ErrorAccess` |
+| Продление сессии | `POST /SessionReLoad` | Read-only heartbeat (`{"Status": "OK"}`) |
 
-Меню «Преподаватель» (клик раскрывает):
-- Индивидуальный план → `/Teacher/PersonalPlan` (IdEmpStaff=<staffId>)
-- Карточка №1,2 учёта проведённых занятий → `/Teacher/CardOne[/<staffId>]#<Key>`
-- Расписание занятий / экзаменов (ShowDeptList)
+> **Запасной вход через headless Chrome:** обязательно `--window-size=1280,900 --no-proxy-server`, иначе клики по экранной клавиатуре `.sms-block div[vl]` промахиваются.
 
-Важно: CardOne пуст, пока не заполнен ИП — «Перед заполнением карточки
-необходимо заполнить индивидуальный план». Порядок: сначала ИП, потом карточки.
+---
 
-## API (всё — POST JSON через `SendModel(action, model, cb)`)
+## 1. Учебная нагрузка — Индивидуальный план (`/Teacher/PersonalPlan`)
 
-SendModel: `$.ajax POST '/'+action`, `contentType: application/json`,
-ответ 'NotAuthorize' → релогин. Ошибка → Ajax_Error.
+- **Выбор должности:** `<select id="IdEmpStaff">` → переход `/Teacher/PersonalPlan/<IdEmpStaff>`.
+- **Статус плана (`window.StatusPlan`):**
+  - `0` — заполнение плана *(редактирование открыто)*
+  - `1` — план на проверке *(только чтение)*
+  - `2` — план утверждён / заполнение отчёта
+  - `3` — план отклонён *(редактирование открыто)*
+  - `4` — отчёт на проверке, `5` — отчёт утверждён, `6` — отчёт отклонён.
+- **Вкладки (`div[tb]`):** `tbl-0` осень, `tbl-10` весна, `tbl-20` в течение года, `tbl-30` итого, `tbl-2` методработа, `tbl-3` НИР, `tbl-4` советы/комиссии, `tbl-5` идеологическая и воспитательная работа, `tbl-history` история.
 
-### Индивидуальный план (/Teacher/PersonalPlan)
+| Действие | Endpoint (`POST`) | JSON-схема | Тип |
+|---|---|---|---|
+| Сводка «Итого» | `Teacher/PersonalPlanTable4/0` | `{}` → `{Title: "<html>"}` | Read-only |
+| Справочник факультета | `Teacher/PersonalPlanSelectFaculty` | `{"Faculty": "<id>"}` → `{Title: "<option> спец.", obj: "<option> дисц."}` | Read-only |
+| Excel-выгрузка | `Teacher/PersonalPlanExcel/0` | `{}` | Read-only |
+| Добавить семестровую строку | `Teacher/PersonalPlanMainAdd` | `{"Faculty","Disp","Spec","Semestr":0\|1,"FacultyText","DispText","SpecText"}` → `{obj:{Key}}` | **Write** |
+| Сохранить семестровую строку | `Teacher/PersonalPlanMainSave` | `{"Key","Curs","FormEducation":0\|1,"CountLine","CountGroups","CountGroupsSub","CountStudent_lecture","CountStudent_practical","CountStudent_laboratory","CountStudentAlien","Clock_lecture_a","Clock_lecture_b","Clock_practical_a","Clock_practical_b","Clock_laboratory_a","Clock_laboratory_b","Clock_ucr_a","Clock_ucr_b","Collocvium","Help_now","Help_personal","Help_group","Check_control","Exam","Credit","Description"}` | **Write** |
+| Сохранить годовой вид (`tbl-20`) | `Teacher/PersonalPlanMainSaveAll_Plan` | `{"Key": "<vl строки>", "Value": <число>}` *(ключи `vl`: `r-ucheba`, `r=proisvodstvo`, `r-kursov`, `r-diplom`, `r-magistr`, `r-aspirant`, `resenzii`, `gek`, `vartios`)* | **Write** |
+| Полная правка годового вида | `Teacher/PersonalPlanMainSaveAll` | `{"Key","Faculty","FacultyText","FormEducation","Spec","SpecText","Curs","CountLine","CountGroups","CountGroupsSub","CountStudent","CountStudentAlien","Value","ValueResult","Description"}` | **Write** |
+| Отправить план/отчёт на проверку | `Teacher/PersonalPlanChangeStatus/<st>` | `st = 1` (план на проверку), `st = 4` (отчёт на проверку); тело `{}` | **Write (отдельное подтверждение!)** |
 
-Статусы плана (StatusPlan): 0 заполнение, 1 на проверке, 2 утверждён/отчёт,
-3 отклонён, 4 отчёт на проверке, 5 отчёт утверждён, 6 отчёт отклонён.
-Редактирование строк — только при 0/3.
+**Правила сверки ШТ:**
+- Сверять 4 итога: осень (`tbl-0`), весна (`tbl-10`), в течение года (`tbl-20`), всего за год (`tbl-30`).
+- `CountLine`, `CountGroups`, `CountGroupsSub` — независимые числа из одноимённых колонок ШТ (пусто в полной ШТ → `0`).
+- Дифференцированный зачёт за практику → поле `Exam` нужного семестра; руководство практикой/курсовыми/ГЭК → `tbl-20`.
 
-Табы: tbl-0 = «Учебная работа (осенний сем.)», tbl-10 = весенний,
-tbl-20 = «в течение года», tbl-2..5 = методработа/НИР/советы/идеологич.,
-tbl-30 = итого.
+---
 
-- Читать сводку «Учебная работа (итого)»: UI вызывает `POST /Teacher/PersonalPlanTable4/0`
-  и подставляет ответ в `.res_4`. Это чтение, не сохранение. Для сетевого фильтра
-  read-only используй точный путь с `/0`; ошибка загрузки этой вкладки может
-  показываться общим диалогом «Данные не сохранены».
-- Справочник факультет→спец./дисц.: `Teacher/PersonalPlanSelectFaculty`
-  `{Faculty: '125'}` → `{Title: <option> специальностей, obj: <option> дисциплин}`.
-  ФПМИ = 125. Специальности/дисциплины — id из option value.
-- Добавить строку: `Teacher/PersonalPlanMainAdd`
-  `{Faculty, Disp, Spec, Semestr(0|1), FacultyText, DispText, SpecText}`
-  → `{obj: {Key, ...}}`.
-- Сохранить строку: `Teacher/PersonalPlanMainSave`
-  `{Key, Curs, FormEducation(0=очная,1=заочная), CountLine, CountGroups,
-   CountGroupsSub, CountStudent_lecture, CountStudent_practical,
-   CountStudent_laboratory, CountStudentAlien,
-   Clock_lecture_a, Clock_lecture_b,        # лекции ауд/ДОТ
-   Clock_practical_a, Clock_practical_b,   # практ./семин. ауд/ДОТ
-   Clock_laboratory_a, Clock_laboratory_b, # лаб. ауд/ДОТ
-   Clock_ucr_a, Clock_ucr_b,               # УСР ауд/ДОТ
-   Collocvium, Help_now, Help_personal, Help_group,  # консультации: коллоквиум, текущие, индивид., групповые
-   Check_control,                          # проверка контр. работ
-   Exam, Credit,                           # экзамен, зачёт
-   Description}`                            # примечания
-- Удалить строку: `Teacher/PersonalPlanSaveTable` `{Table, Key, Oper:'del'}`.
-- Годовые виды (tbl-20, «в течение года»): `Teacher/PersonalPlanMainSaveAll`
-  `{Key, Faculty, FacultyText, FormEducation, Spec, SpecText, Curs,
-   CountLine, CountGroups, CountGroupsSub, CountStudent, CountStudentAlien,
-   Value, ValueResult, Description}`;
-  быстрое значение: `PersonalPlanMainSaveAll_Plan {Key, Value}`.
-- Отправить на проверку: `Send('Teacher/PersonalPlanChangeStatus', st)`
-  — НЕ вызывать без подтверждения владельца.
-- Excel-выгрузка плана: `Send('Teacher/PersonalPlanExcel', 0)`.
+## 2. НИР (`tbl-3` в `/Teacher/PersonalPlan`)
 
-### Карточка занятий (/Teacher/CardOne/<staffId>#<Key>)
+- В живой форме `PersonalPlan` вкладка **НИР (`tbl-3`, `Table: 3`)** — единая таблица со столбцами:
+  `Название этапов, подробное описание содержания работы и форма отчетности` (`textarea#df23`, до 2000 символов) и опциональные даты `Срок исполнения: Начало / Конец` (`DtStart`, `DtEnd`, формат `dd-mm-yyyy`).
+- Отдельной подтаблицы для руководства/участия в НИР магистратуры в HTML портала нет — соответствующие записи добавляются строками в `tbl-3`.
 
-- Дерево `.main-tree div[vl]` — ключи строк ИП (SelKey). Табы семестров.
-- Таблицы `#tbl-<status>`: 0 — лекции (тема/ДО/часы/дата/время/выполнено/
-  примечание), 1 — лабораторные, 2 — УСР, 4 — практические/семинарские;
-  1, 2, 4, 5, 8 имеют поле группы. 3 — консультация (statusHelp);
-  6 — проверка работ (statusCheck, check, normTime, groupCount);
-  7 — экзамен/зачёт (statusExamA/B, student, groupCount).
-- Сохранить таблицу целиком: `Teacher/CardOneSave`
-  `{Key: SelKey, Status: status, Items: [{
-    title,            # тема
-    group,            # отдельная числовая группа; UI разворачивает '1;2;5-7'
-                      # при добавлении (ListGroups), буква подгруппы отбрасывается
-    groupCount, dt,   # дата datepicker dd-mm-yy, например '02-09-2026'
-    time,             # '18:10-19:35'
-    hours, ready, dl, # часы, выполнено(bool), дистанц.(bool)
-    statusHelp, statusCheck, check,
-    statusExamA, statusExamB, student, normTime, note }]}`
-- Источники опций statusHelp/statusCheck/statusExamA/B — селекты диалога
-  CardEdit в HTML страницы (снять при первом заполнении).
-- PDF карточки: `Teacher/CardOnePdf {Key, Status:0}`.
-- Дублирование прошлогодней карточки: `Teacher/CardOneForCopy`
-  `{idYear, IdDept, Key, Status}` — список годов/кафедр в `.copy-list`.
-- Примечание к ключу: `Teacher/CardOneSaveRemark {Key, Remark}`.
+| Действие | Endpoint (`POST`) | JSON-схема |
+|---|---|---|
+| Добавить запись | `Teacher/PersonalPlanSaveTable` | `{"Table": 3, "Key": "", "Text": "<текст>", "Oper": "add", "DtStart": "", "DtEnd": ""}` → `{obj: {Key, Text, DtStart, DtEnd}}` |
+| Изменить запись | `Teacher/PersonalPlanSaveTable` | `{"Table": 3, "Key": "<tr key>", "Text": "<текст>", "Oper": "edit", "DtStart": "", "DtEnd": ""}` |
+| Удалить запись | `Teacher/PersonalPlanSaveTable` | `{"Table": 3, "Key": "<tr key>", "Text": "", "Oper": "del", "DtStart": "", "DtEnd": ""}` |
 
-### Поля формы логина/диалогов (id)
+---
 
-ИП-редакт: fo, Curs, CountLine, CountGroups, CountGroupsSub,
-CountStudent_{lecture,practical,laboratory}, CountStudentAlien,
-Clock_{lecture,practical,laboratory,ucr}_{a,b}, Collocvium,
-Help_{now,personal,group}, Check_control, Exam, Credit, Description.
-Карточка-диалог: l_title, l_hour, l_dt(datepicker dd-mm-yy), l_time,
-l_status, l_group, l_groupCount, l_note, l_ready, l_dl, l_statusHelp,
-l_statusCheck, l_check, l_normTime, l_statusExamA, l_statusExamB, l_student.
+## 3. Методработа (`tbl-2`), Советы (`tbl-4`), ИВР (`tbl-5`)
 
-## Границы
+Используют тот же endpoint `POST /Teacher/PersonalPlanSaveTable`:
+- **Методработа (`Table: 2`, `#tbl-2`):** поля `Text`, `DtStart`, `DtEnd` (опционально), `Oper: "add" | "edit" | "del"`.
+- **Советы, комиссии (`Table: 4`, `#tbl-4`):** поля `Text`, `Oper: "add" | "edit" | "del"` (`DtStart`/`DtEnd` пустые).
+- **Идеологическая и воспитательная работа (`Table: 5`, `#tbl-5`):** поля `Text`, `Oper: "add" | "edit" | "del"`.
 
-- Любой SendModel с 'Save'/'Add'/'ChangeStatus' — реальная запись в кабинет.
-  По умолчанию работаем dry-run; запись — только по явному подтверждению владельца,
-  ChangeStatus (отправка на проверку) — отдельное подтверждение.
+---
+
+## 4. Рейтинг ППС (`/RatingPTS/DataInput`)
+
+> **Актуально (проверено 2026-12-09):** `/RatingPTS/DataInput` работает и из внешней сети (не только из интранета БГУ).
+
+**Структура разделов (`table.table-pts` с атрибутами `a="<IdEmp>"` и `b="<section>"`):**
+- `b=0` — **Раздел I. УиНМР** (Учебная и научно-методическая работа за отчётный учебный год)
+  - Примеры ключей (`td.pp-edit[key]`): `1.1.1` лекции, `1.1.2` практ./сем., `1.1.3` лабораторные (`1.3`, ед. «Кол-во часов», цена `1` с корректировкой по доле ставки), `1.4.2` типовые программы, `1.4.3` учебные программы (`4.3`, цена `20`, поле `Anno` = названия дисциплин и ссылки `elib.bsu.by`).
+- `b=1` — **Раздел II. НИР** (за отчётный календарный год; ключи `2.*`).
+- `b=2` — **Раздел III. ИВР** (за отчётный учебный год; ключи `3.*`).
+- `b=4` — **Раздел IV. ОПР** (Организационная и профориентационная работа; ключи `4.*`).
+  - **ЦТ / ЦЭ:** пункт `15`, **`key="4.15.1"`** — *«Работа в качестве организатора / педагогического работника на ЦТ / ЦЭ»* (ед. «Кол-во мероприятий», цена `5` баллов).
+- `b=3` — Критерии доп. баллов зав. кафедрой (служебный раздел; преподаватель обычно не отправляет без явного указания).
+- **Доля ставки:** `<span id="RateUchYear" status="0">0.25</span>` (значения `0.25`, `0.50`, `0.75`, `1.00`).
+
+| Действие | Endpoint (`POST`) | JSON-схема | Тип |
+|---|---|---|---|
+| Сохранить критерий | `RatingPTS/DataInputSave` | `{"IdEmp": "<attr a>", "Value": "<число или 0\|1>", "Key": "<attr key>", "Anno": "<описание / ссылка>"}` → `{obj: {value, itogo, table, table_value}}` | **Write** |
+| Отправить раздел на утверждение | `RatingPTS/DataInputStatus` | `{"table": "<0\|1\|2\|4>", "status": "1", "user": "<attr user>", "remark": ""}` | **Write (отдельно по каждому разделу!)** |
+| Изменить долю ставки | `RatingPTS/DataInputSaveRate` | `{"Key": "0.25"\|"0.50"\|"0.75"\|"1.00"}` | **Write** |
+| Excel-выгрузка рейтинга | `RatingPTS/DataInputExcel/0` | `{}` | Read-only |
+
+> **Критично:** в Рейтинге ППС кнопка «Отправить на утверждение» находится **отдельно в каждом разделе** (`.pts-event[b=<n>] .pts-event-list span`). После отправки раздела его ячейки переходят из `.pp-edit` в `.pp-no-edit` (редактирование закрывается).
+
+---
+
+## 5. Карточки занятий / КАР (`/Teacher/CardOne[/<IdEmpStaff>]#<Key>`)
+
+- **Дерево дисциплин (`.main-tree div[vl]`):** каждый `vl` = `Key` строки ИП (+ `ALLYEAR` для годовых работ `tbl-20`). Карточка пуста, пока не заполнен ИП.
+- **Таблицы `#tbl-<status>` (`status` из `#l_status`):**
+  - `0` — Лекции (без поля `group`)
+  - `1` — Лабораторные (`group` = числовая группа, подгруппа в `note`)
+  - `2` — УСР (`group`, `dt`, `time`, `hours`, `ready`, `dl`, `note`)
+  - `3` — Консультации (`statusHelp`: `0` текущие, `1` индивидуальные, `2` групповые перед экзаменом)
+  - `4` — Практические и семинарские
+  - `5` — Коллоквиумы
+  - `6` — Проверка работ (`statusCheck`, `check`, `normTime`, `groupCount`; без поля `time`)
+  - `7` — Экзамены и зачёты (`statusExamA`, `statusExamB`, `student`, `groupCount`; без поля `time`)
+  - `8` — Контрольная работа (заочная форма)
+
+| Действие | Endpoint (`POST`) | JSON-схема | Тип |
+|---|---|---|---|
+| Сохранить всю таблицу вида `Status` для дисциплины `Key` | `Teacher/CardOneSave` | `{"Key": "<vl>", "Status": <0..8>, "Items": [{"title","group","groupCount","dt":"dd-mm-yyyy","time":"HH:MM-HH:MM","hours":<float>,"ready":<bool>,"dl":<bool>,"statusHelp","statusCheck","check","statusExamA","statusExamB","student","normTime":<float>,"note"}]}` | **Write (ПЕРЕЗАПИСЫВАЕТ всю таблицу!)** |
+| Сохранить примечание к дисциплине | `Teacher/CardOneSaveRemark` | `{"Key": "<vl>", "Remark": "<текст>"}` | **Write** |
+| Дублировать прошлогоднюю карточку | `Teacher/CardOneForCopy` | `{"idYear","IdDept","Key","Status"}` | Read/Copy |
+| PDF карточки | `Teacher/CardOnePdf` | `{"Key": "<vl>", "Status": 0}` | Read-only |
+
+> **Правило безопасности `CardOneSave`:** сервер заменяет **весь** список строк для пары `(Key, Status)`. Никогда не отправляй только изменённые строки — всегда выгружай полный текущий список строк `tr[vl="<Key>"]` из `#tbl-<Status>`, модифицируй нужные поля (например `ready: true`), проверяй количество строк до/после и отправляй полный массив `Items`.
