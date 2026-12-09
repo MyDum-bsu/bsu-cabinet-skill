@@ -145,7 +145,7 @@ def test_fail_closed_write_blocking_and_mandatory_readback_audit(tmp_path: Path,
         assert rc_blocked == 2
         assert len(srv.request_log()) == before_count
 
-        # With --apply: POST succeeds, mandatory GET read-back fires, and audit.jsonl records it (0o600).
+        # With --apply: POST succeeds, mandatory GET read-back runs, and audit.jsonl records the entry with mode 0o600.
         rc_ok = http_client.main(["post", "Teacher/PersonalPlanSaveTable", "--data", payload, "--apply"])
         assert rc_ok == 0
         tail = srv.request_log()[before_count:]
