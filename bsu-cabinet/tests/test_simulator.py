@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from bsu_cabinet import auth, dump, http_client
 
 
@@ -162,15 +163,20 @@ def test_fail_closed_write_blocking_and_mandatory_readback_audit(tmp_path: Path,
         assert entries[0]["verify_get"]["path"] == "/Teacher/PersonalPlan"
 
 
-def test_personal_plan_crud_totals_and_bsu_dump_html(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_personal_plan_crud_totals_and_bsu_dump_html(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     BsuSimulatorServer = _simulator_class()
     with BsuSimulatorServer() as srv:
         _authenticate(monkeypatch, tmp_path, srv.url)
         client = http_client.BsuHttpClient()
 
-        # GET both default and staff-qualified paths and parse with bsu-dump html.
-        plan_html = client.get("/Teacher/PersonalPlan/9101")["body"]
-        parsed = dump.parse_html(plan_html)
+        # Verify end-to-end CLI pipeline: bsu-http get --out -> bsu-dump html.
+        html_out = tmp_path / "plan.html"
+        assert http_client.main(["get", "/Teacher/PersonalPlan/9101", "--out", str(html_out)]) == 0
+        capsys.readouterr()
+        assert dump.main(["html", str(html_out)]) == 0
+        parsed = json.loads(capsys.readouterr().out)
         assert parsed["status_plan"] == 0
         assert any(opt["value"] == "9101" for opt in parsed["selects"]["IdEmpStaff"])
         table_ids = {t["id"] for t in parsed["tables"]}

@@ -16,13 +16,15 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .auth import (
-    BASE_URL,
     USER_AGENT,
     cookies_path,
     jar_to_list,
     load_cookie_jar,
     save_cookies,
     state_dir,
+)
+from .auth import (
+    base_url as resolve_base_url,
 )
 
 # Explicit read-only POST endpoints (every other POST is treated as mutating and blocked without --apply).
@@ -31,6 +33,7 @@ READONLY_POST_ALLOWLIST = {
     "Teacher/PersonalPlanTable4/0",
     "Teacher/PersonalPlanSelectFaculty",
     "Teacher/PersonalPlanExcel/0",
+    "Teacher/CardOnePdf",
     "RatingPTS/DataInputExcel/0",
 }
 
@@ -88,11 +91,12 @@ def _is_auth_expired_path(path: str) -> bool:
 
 
 class BsuHttpClient:
-    def __init__(self, cookie_file: Path | None = None, base_url: str = BASE_URL, timeout: int = 20):
+    def __init__(self, cookie_file: Path | None = None, base_url: str | None = None, timeout: int = 20):
         self.cookie_file = cookie_file or cookies_path()
-        self.base_url = base_url.rstrip("/")
+        resolved_base = resolve_base_url() if base_url is None else base_url
+        self.base_url = resolved_base.rstrip("/")
         self.timeout = timeout
-        self.jar = load_cookie_jar(self.cookie_file)
+        self.jar = load_cookie_jar(self.cookie_file, default_base_url=self.base_url)
         handlers: list[Any] = []
         if os.environ.get("BSU_USE_PROXY") != "1":
             handlers.append(urllib.request.ProxyHandler({}))

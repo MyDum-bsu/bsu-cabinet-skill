@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+
 from bsu_cabinet import auth, http_client
 
 
@@ -203,7 +204,7 @@ def test_http_client_uses_dynamic_bsu_base_url_when_none(tmp_path: Path, fake_se
 
 
 def test_card_one_pdf_readonly_while_writes_still_blocked(tmp_path: Path, fake_server, monkeypatch):
-    base_url, handler = fake_server
+    base_url, _handler = fake_server
     monkeypatch.setenv("BSU_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("BSU_BASE_URL", base_url)
     client = http_client.BsuHttpClient()

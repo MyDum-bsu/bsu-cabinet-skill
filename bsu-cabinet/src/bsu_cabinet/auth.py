@@ -17,9 +17,22 @@ from urllib.parse import urlsplit
 
 from .creds import get_password, prompt_and_save, stored_login
 
-BASE_URL = "https://teacher-cabinet.bsu.by"
+DEFAULT_BASE_URL = "https://teacher-cabinet.bsu.by"
+BASE_URL = DEFAULT_BASE_URL
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0 Safari/537.36"
 CHROME_PATH = os.environ.get("BSU_CHROME", "/usr/bin/google-chrome")
+
+
+def base_url() -> str:
+    raw = os.environ.get("BSU_BASE_URL", "").strip()
+    return (raw or DEFAULT_BASE_URL).rstrip("/")
+
+
+def _cookie_defaults(url: str | None = None) -> tuple[str, bool]:
+    parsed = urlsplit(url or base_url())
+    domain = parsed.hostname or "teacher-cabinet.bsu.by"
+    secure = parsed.scheme == "https"
+    return domain, secure
 
 
 def state_dir() -> Path:
@@ -46,7 +59,7 @@ def save_cookies(items: list[dict[str, Any]], path: Path | None = None) -> Path:
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"base_url": BASE_URL, "saved_at": int(time.time()), "cookies": items}, fh, indent=2)
+            json.dump({"base_url": base_url(), "saved_at": int(time.time()), "cookies": items}, fh, indent=2)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
@@ -56,14 +69,15 @@ def save_cookies(items: list[dict[str, Any]], path: Path | None = None) -> Path:
     return target
 
 
-def load_cookie_jar(path: Path | None = None) -> http.cookiejar.CookieJar:
+def load_cookie_jar(path: Path | None = None, *, default_base_url: str | None = None) -> http.cookiejar.CookieJar:
     jar = http.cookiejar.CookieJar()
     target = path or cookies_path()
     if not target.exists():
         return jar
     data = json.loads(target.read_text(encoding="utf-8"))
+    fallback_domain, default_secure = _cookie_defaults(default_base_url)
     for c in data.get("cookies", []):
-        domain = c.get("domain") or "teacher-cabinet.bsu.by"
+        domain = c.get("domain") or fallback_domain
         jar.set_cookie(
             http.cookiejar.Cookie(
                 version=0,
@@ -76,7 +90,7 @@ def load_cookie_jar(path: Path | None = None) -> http.cookiejar.CookieJar:
                 domain_initial_dot=domain.startswith("."),
                 path=c.get("path", "/"),
                 path_specified=True,
-                secure=bool(c.get("secure", True)),
+                secure=bool(c.get("secure", default_secure)),
                 expires=c.get("expires"),
                 discard=c.get("expires") is None,
                 comment=None,
@@ -110,7 +124,7 @@ def check_session(path: Path | None = None, timeout: int = 15) -> dict[str, Any]
     jar = load_cookie_jar(target)
     if not len(jar):
         return {"authenticated": False, "reason": "empty_cookies"}
-    req = urllib.request.Request(f"{BASE_URL}/PersonalCabinet", headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(f"{base_url()}/PersonalCabinet", headers={"User-Agent": USER_AGENT})
     try:
         with _opener(jar).open(req, timeout=timeout) as resp:
             final_path = urlsplit(resp.geturl()).path
@@ -126,8 +140,9 @@ def check_session(path: Path | None = None, timeout: int = 15) -> dict[str, Any]
 
 def _http_post_json(jar: http.cookiejar.CookieJar, path: str, payload: Any | None = None, timeout: int = 60) -> Any:
     body = b"{}" if payload is None else json.dumps(payload).encode("utf-8")
+    current_base = base_url()
     req = urllib.request.Request(
-        f"{BASE_URL}/{path.lstrip('/')}",
+        f"{current_base}/{path.lstrip('/')}",
         data=body,
         method="POST",
         headers={
@@ -135,8 +150,8 @@ def _http_post_json(jar: http.cookiejar.CookieJar, path: str, payload: Any | Non
             "Accept": "application/json, text/javascript, */*; q=0.01",
             "Content-Type": "application/json; charset=utf-8",
             "X-Requested-With": "XMLHttpRequest",
-            "Origin": BASE_URL,
-            "Referer": f"{BASE_URL}/Login",
+            "Origin": current_base,
+            "Referer": f"{current_base}/Login",
         },
     )
     with _opener(jar).open(req, timeout=timeout) as resp:
@@ -149,7 +164,7 @@ def start_sms_http(path: Path | None = None) -> dict[str, Any]:
     user = stored_login()
     password = get_password(user)
     jar = http.cookiejar.CookieJar()
-    with _opener(jar).open(urllib.request.Request(f"{BASE_URL}/Login", headers={"User-Agent": USER_AGENT}), timeout=15):
+    with _opener(jar).open(urllib.request.Request(f"{base_url()}/Login", headers={"User-Agent": USER_AGENT}), timeout=15):
         pass
     res = _http_post_json(jar, "Login", {"UserName": user, "Password": password, "TFA": False})
     save_cookies(jar_to_list(jar), path)
@@ -188,13 +203,15 @@ def login_browser(*, headed: bool = False, sms_mode: str = "manual", adb_serial:
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     args = ["--no-proxy-server", "--no-first-run", "--no-default-browser-check", "--window-size=1280,900"]
     user, password = stored_login(), get_password(stored_login())
+    current_base = base_url()
+    fallback_domain, default_secure = _cookie_defaults(current_base)
     with sync_playwright() as pw:
         ctx = pw.chromium.launch_persistent_context(
             str(profile), executable_path=CHROME_PATH, headless=not headed, args=args, viewport={"width": 1280, "height": 900},
         )
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.goto(f"{BASE_URL}/Login", wait_until="domcontentloaded", timeout=30_000)
+            page.goto(f"{current_base}/Login", wait_until="domcontentloaded", timeout=30_000)
             if urlsplit(page.url).path.rstrip("/") != "/PersonalCabinet":
                 page.locator("input.user-name, input[type=text]:visible").first.fill(user)
                 page.locator("input.user-pwd, input[type=password]:visible").first.fill(password)
@@ -213,16 +230,16 @@ def login_browser(*, headed: bool = False, sms_mode: str = "manual", adb_serial:
                         page.wait_for_timeout(150)
                     page.get_by_text("Подтвердить", exact=True).first.click()
                 page.wait_for_url(lambda u: urlsplit(u).path.rstrip("/") == "/PersonalCabinet", timeout=120_000)
-            raw_cookies = ctx.cookies([BASE_URL])
+            raw_cookies = ctx.cookies([current_base])
         finally:
             ctx.close()
     items = [
         {
             "name": c["name"],
             "value": c["value"],
-            "domain": c.get("domain", "teacher-cabinet.bsu.by"),
+            "domain": c.get("domain") or fallback_domain,
             "path": c.get("path", "/"),
-            "secure": bool(c.get("secure", True)),
+            "secure": bool(c.get("secure", default_secure)),
             "expires": int(c["expires"]) if c.get("expires") and c["expires"] > 0 else None,
             "httpOnly": bool(c.get("httpOnly", False)),
         }
