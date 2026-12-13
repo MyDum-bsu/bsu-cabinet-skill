@@ -13,9 +13,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-browser = [
-    "playwright>=1.40",
-]
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
@@ -29,3 +26,6 @@ bsu-eval = "bsu_cabinet.eval_runner:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+bsu_cabinet = ["setup.html"]

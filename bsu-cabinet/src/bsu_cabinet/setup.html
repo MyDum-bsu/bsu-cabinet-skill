@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title · БГУ</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; min-height:100svh; display:grid; place-items:center; padding:16px;
+  font:17px/1.5 system-ui,sans-serif; color:#142f42; background:linear-gradient(#f6f7f4,#e6edec) }
+main { width:min(100%,28rem); background:#fffefa; border:1px solid #d4dddb; border-radius:18px;
+  padding:clamp(22px,6vw,40px); box-shadow:0 2px 4px #1436420a,0 20px 48px #14364212 }
+header { display:flex; justify-content:space-between; gap:12px; padding-bottom:18px;
+  border-bottom:1px solid #ccd7d6; font-size:14px; font-variant-numeric:tabular-nums }
+strong { color:#006154 }
+h1 { font: bold 32px/1.15 Georgia,serif; margin:26px 0 10px }
+p { color:#425863; margin:0 }
+[role=alert]:not(:empty) { margin-top:16px; color:#992e20 }
+label { display:block; font-size:14px; font-weight:600; margin-top:18px }
+input,button { width:100%; font:17px system-ui,sans-serif; padding:12px; border-radius:9px;
+  min-height:48px; touch-action:manipulation }
+input { margin-top:6px; color:inherit; background:#f5f8f7; border:1px solid #95aaa9;
+  box-shadow:inset 0 2px 4px #172d3810 }
+input[name=code] { letter-spacing:.6em; font-variant-numeric:tabular-nums; text-align:center }
+button { margin-top:26px; font-weight:600; color:white; cursor:pointer; border:1px solid #00554b;
+  background:linear-gradient(#077567,#005e54); box-shadow:inset 0 1px #ffffff40,0 3px 6px #14364224 }
+button:hover { filter:brightness(1.08) }
+:focus-visible { outline:3px solid #1670a4; outline-offset:3px }
+@media (prefers-reduced-motion:no-preference) {
+  button { transition:transform .12s ease-out }
+  button:active { transform:translateY(1px) }
+}
+</style>
+<main>
+<header><strong>БГУ · Преподаватель</strong><span>$step</span></header>
+<h1>$title</h1>
+<p>$hint</p>
+<p role="alert">$error</p>
+$form
+</main>
+</html>

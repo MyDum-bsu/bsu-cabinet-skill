@@ -41,9 +41,9 @@ def stored_login() -> str:
     try:
         login = LOGIN_FILE.read_text(encoding="utf-8").strip()
     except FileNotFoundError as exc:
-        raise SetupRequiredError("В этом профиле не настроен вход: bsu-browser setup") from exc
+        raise SetupRequiredError("В этом профиле не настроен вход: bsu-auth setup") from exc
     if not login:
-        raise SetupRequiredError("В этом профиле не настроен вход: bsu-browser setup")
+        raise SetupRequiredError("В этом профиле не настроен вход: bsu-auth setup")
     return login
 
 
@@ -54,7 +54,7 @@ def get_password(login: str) -> str:
     except Exception as exc:  # noqa: BLE001 — backend keyring скрыт за безопасной ошибкой
         raise CredentialError(f"Не удалось прочитать пароль из keyring ({type(exc).__name__}).") from None
     if not password:
-        raise SetupRequiredError("Пароль не найден в keyring: bsu-browser setup")
+        raise SetupRequiredError("Пароль не найден в keyring: bsu-auth setup")
     return password
 
 
@@ -66,7 +66,10 @@ def save_credentials(login: str, password: str) -> None:
     try:
         STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         backend.set_password(SERVICE, login, password)
-        LOGIN_FILE.write_text(login + "\n", encoding="utf-8")
+        fd = os.open(LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            os.fchmod(fd, 0o600)
+            file.write(login + "\n")
     except Exception as exc:  # noqa: BLE001 — backend keyring скрыт за безопасной ошибкой
         raise CredentialError(f"Не удалось сохранить данные входа ({type(exc).__name__}).") from None
 
@@ -77,6 +80,6 @@ def prompt_and_save(login: str) -> None:
         try:
             password = getpass.getpass("Пароль кабинета: ")
         except getpass.GetPassWarning:
-            raise CredentialError("Терминал не может скрыть ввод. Используй bsu-browser setup.") from None
+            raise CredentialError("Терминал не может скрыть ввод. Используй bsu-auth setup.") from None
     save_credentials(login, password)
     print("Данные входа сохранены в системном хранилище.")

@@ -3,6 +3,7 @@ import subprocess
 from shlex import split
 
 import pytest
+
 from bsu_cabinet import sms
 
 

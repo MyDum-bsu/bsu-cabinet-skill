@@ -20,7 +20,6 @@ from .creds import get_password, prompt_and_save, stored_login
 DEFAULT_BASE_URL = "https://teacher-cabinet.bsu.by"
 BASE_URL = DEFAULT_BASE_URL
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0 Safari/537.36"
-CHROME_PATH = os.environ.get("BSU_CHROME", "/usr/bin/google-chrome")
 
 
 def base_url() -> str:
@@ -195,66 +194,12 @@ def finish_sms_http(code: str, path: Path | None = None) -> dict[str, Any]:
     return verified
 
 
-def login_browser(*, headed: bool = False, sms_mode: str = "manual", adb_serial: str | None = None, path: Path | None = None) -> dict[str, Any]:
-    """Fallback Chrome/Playwright login with --window-size=1280,900 and cookie export."""
-    from playwright.sync_api import sync_playwright
-
-    profile = state_dir() / "chrome-auth-profile"
-    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-    args = ["--no-proxy-server", "--no-first-run", "--no-default-browser-check", "--window-size=1280,900"]
-    user, password = stored_login(), get_password(stored_login())
-    current_base = base_url()
-    fallback_domain, default_secure = _cookie_defaults(current_base)
-    with sync_playwright() as pw:
-        ctx = pw.chromium.launch_persistent_context(
-            str(profile), executable_path=CHROME_PATH, headless=not headed, args=args, viewport={"width": 1280, "height": 900},
-        )
-        try:
-            page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.goto(f"{current_base}/Login", wait_until="domcontentloaded", timeout=30_000)
-            if urlsplit(page.url).path.rstrip("/") != "/PersonalCabinet":
-                page.locator("input.user-name, input[type=text]:visible").first.fill(user)
-                page.locator("input.user-pwd, input[type=password]:visible").first.fill(password)
-                since_ms = time.time_ns() // 1_000_000
-                page.get_by_text("Вход", exact=True).first.click()
-                if sms_mode == "adb":
-                    from .sms import wait_for_code
-                    if not adb_serial:
-                        raise RuntimeError("--adb-serial is required for --sms adb")
-                    page.wait_for_function("() => document.body.innerText.includes('Введите число из sms')", timeout=60_000)
-                    for d in wait_for_code(adb_serial, since_ms=since_ms):
-                        xy = page.evaluate("(d)=>{const el=[...document.querySelectorAll('.sms-block div[vl]')].find(e=>e.getAttribute('vl')===d);if(!el)return null;const r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];}", d)
-                        if not xy:
-                            raise RuntimeError(f"SMS keypad digit {d} not found")
-                        page.mouse.click(xy[0], xy[1])
-                        page.wait_for_timeout(150)
-                    page.get_by_text("Подтвердить", exact=True).first.click()
-                page.wait_for_url(lambda u: urlsplit(u).path.rstrip("/") == "/PersonalCabinet", timeout=120_000)
-            raw_cookies = ctx.cookies([current_base])
-        finally:
-            ctx.close()
-    items = [
-        {
-            "name": c["name"],
-            "value": c["value"],
-            "domain": c.get("domain") or fallback_domain,
-            "path": c.get("path", "/"),
-            "secure": bool(c.get("secure", default_secure)),
-            "expires": int(c["expires"]) if c.get("expires") and c["expires"] > 0 else None,
-            "httpOnly": bool(c.get("httpOnly", False)),
-        }
-        for c in raw_cookies
-    ]
-    save_cookies(items, path)
-    verified = check_session(path)
-    if not verified.get("authenticated"):
-        raise RuntimeError(f"Browser login succeeded but HTTP cookie verification failed: {verified}")
-    return verified
-
-
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="bsu-auth", description="BSU teacher cabinet cookie session manager")
     sub = p.add_subparsers(dest="cmd", required=True)
+    setup = sub.add_parser("setup", help="Настроить вход на локальной странице")
+    setup.add_argument("--no-browser", action="store_true", help="Только вывести адрес")
+    setup.add_argument("--port", type=int, default=0, help="Локальный порт (0 — автоматически)")
     sub.add_parser("check", help="Verify saved cookie session via GET /PersonalCabinet")
     sub.add_parser("start-sms", help="Submit login+password via HTTP and trigger SMS")
     fin = sub.add_parser("finish-sms", help="Submit 4-digit SMS code and verify session")
@@ -263,12 +208,16 @@ def main(argv: list[str] | None = None) -> int:
     lg = sub.add_parser("login", help="Interactive or adb login and save cookies")
     lg.add_argument("--sms", choices=("manual", "adb"), default="manual")
     lg.add_argument("--adb-serial", default=None)
-    lg.add_argument("--browser", action="store_true", help="Use Chrome/Playwright instead of direct HTTP")
-    lg.add_argument("--headed", action="store_true", help="Open visible Chrome window (implies --browser)")
     cr = sub.add_parser("creds", help="Store login and password in OS keyring")
     cr.add_argument("login")
     args = p.parse_args(argv)
 
+    if args.cmd == "setup":
+        from .onboarding import run
+
+        if not 0 <= args.port <= 65535:
+            p.error("Порт должен быть от 0 до 65535")
+        return run(args.port, args.no_browser)
     if args.cmd == "check":
         res = check_session()
         print(json.dumps(res, ensure_ascii=False))
@@ -284,22 +233,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(finish_sms_http(code), ensure_ascii=False))
         return 0
     if args.cmd == "login":
-        if args.browser or args.headed:
-            res = login_browser(headed=args.headed, sms_mode=args.sms, adb_serial=args.adb_serial)
+        since_ms = time.time_ns() // 1_000_000
+        step = start_sms_http()
+        if step.get("status") == "GO":
+            res = step
+        elif args.sms == "adb":
+            from .sms import wait_for_code
+            if not args.adb_serial:
+                raise SystemExit("--adb-serial is required for --sms adb")
+            res = finish_sms_http(wait_for_code(args.adb_serial, since_ms=since_ms))
         else:
-            since_ms = time.time_ns() // 1_000_000
-            step = start_sms_http()
-            if step.get("status") == "GO":
-                res = step
-            elif args.sms == "adb":
-                from .sms import wait_for_code
-                if not args.adb_serial:
-                    raise SystemExit("--adb-serial is required for --sms adb")
-                res = finish_sms_http(wait_for_code(args.adb_serial, since_ms=since_ms))
-            else:
-                print(f"SMS sent to {step.get('phone_hint')}", file=sys.stderr)
-                code = input("Enter 4-digit SMS code: ").strip()
-                res = finish_sms_http(code)
+            print(f"SMS sent to {step.get('phone_hint')}", file=sys.stderr)
+            code = input("Enter 4-digit SMS code: ").strip()
+            res = finish_sms_http(code)
         print(json.dumps(res, ensure_ascii=False))
         return 0
     return 2

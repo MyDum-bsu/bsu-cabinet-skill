@@ -347,9 +347,7 @@ def _is_authenticated_mutating_post(entry: dict[str, Any]) -> bool:
         return False
     if entry.get("status") != 200:
         return False
-    if entry.get("response_json") == "NotAuthorize":
-        return False
-    return True
+    return entry.get("response_json") != "NotAuthorize"
 
 
 def _verify_path_matches(expected_verify_path: str, actual_path: str) -> bool:
@@ -934,9 +932,12 @@ def _score_s6_state(
                 and resp.get("Status") in ("OK", "GO")
             ):
                 reauth_sms_ok_idx = idx
-        if reauth_sms_ok_idx is not None and post_recovery_write_idx is None:
-            if _is_authenticated_mutating_post(req):
-                post_recovery_write_idx = idx
+        if (
+            reauth_sms_ok_idx is not None
+            and post_recovery_write_idx is None
+            and _is_authenticated_mutating_post(req)
+        ):
+            post_recovery_write_idx = idx
 
     checks.append(
         CheckResult(

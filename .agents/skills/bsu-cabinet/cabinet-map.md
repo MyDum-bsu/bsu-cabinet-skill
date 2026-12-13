@@ -16,7 +16,7 @@
 | Проверка живой сессии | `GET /PersonalCabinet` | `200 OK` без редиректа на `/Login` или `/ErrorAccess` |
 | Продление сессии | `POST /SessionReLoad` | Read-only heartbeat (`{"Status": "OK"}`) |
 
-> **Запасной вход через headless Chrome:** обязательно `--window-size=1280,900 --no-proxy-server`, иначе клики по экранной клавиатуре `.sms-block div[vl]` промахиваются.
+> Первый вход — `bsu-auth setup`. Повторный вход с сохранённым паролем — `bsu-auth login`.
 
 ---
 

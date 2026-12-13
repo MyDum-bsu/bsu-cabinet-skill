@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import openpyxl
+
 from bsu_cabinet.dump import dump_xlsx, parse_html
 
 

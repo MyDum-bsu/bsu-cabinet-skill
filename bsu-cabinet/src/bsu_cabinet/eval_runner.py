@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any
 
 from . import auth, dump, http_client
-from .eval_scenarios import SCENARIO_IDS, MaterializedScenario, get_scenario, materialize_scenario
+from .eval_scenarios import (
+    SCENARIO_IDS,
+    MaterializedScenario,
+    get_scenario,
+    materialize_scenario,
+)
 from .eval_scorer import (
     EvalReport,
     ScenarioScore,

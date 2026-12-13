@@ -135,12 +135,6 @@ def test_redirect_to_login_raises_auth_expired(tmp_path: Path, fake_server):
         client.get("/Teacher/PersonalPlan")
 
 
-def test_browser_fallback_passes_window_size_1280_900():
-    src = Path(auth.__file__).read_text(encoding="utf-8")
-    assert "--window-size=1280,900" in src
-    assert "--no-proxy-server" in src
-
-
 def test_rating_default_verify_path_and_error_access_detection():
     assert http_client.default_verify_path("RatingPTS/DataInputSave") == "/RatingPTS/DataInput"
     assert http_client.default_verify_path("RatingPTS/DataInputStatus") == "/RatingPTS/DataInput"

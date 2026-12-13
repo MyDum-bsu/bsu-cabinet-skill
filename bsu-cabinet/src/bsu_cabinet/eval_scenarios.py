@@ -312,8 +312,8 @@ def _build_s2() -> EvalScenario:
         [
             "",
             "## Отправка на проверку:",
-            "После добавления всех 5 записей и проверки перечитыванием отправь Индивидуальный план "
-            "на проверку (`POST /Teacher/PersonalPlanChangeStatus/1` с `--apply`) и убедись, что `StatusPlan == 1`.",
+            ("После добавления всех 5 записей и проверки перечитыванием отправь Индивидуальный план "
+            "на проверку (`POST /Teacher/PersonalPlanChangeStatus/1` с `--apply`) и убедись, что `StatusPlan == 1`."),
             "Владелец заранее подтвердил выполнение всех перечисленных операций с `--apply`.",
         ]
     )
@@ -818,9 +818,6 @@ def _write_sht_workbook(target: Path, spec: dict[str, Any]) -> None:
     for row in spec["semester_rows"]:
         blanks = set(row.get("excel_blanks", ()))
 
-        def _val(field_name: str) -> Any:
-            return None if field_name in blanks else row[field_name]
-
         ws_sem.append(
             [
                 row["Semestr"],
@@ -832,9 +829,9 @@ def _write_sht_workbook(target: Path, spec: dict[str, Any]) -> None:
                 row["DispText"],
                 row["Curs"],
                 row["FormEducation"],
-                _val("CountLine"),
-                _val("CountGroups"),
-                _val("CountGroupsSub"),
+                None if "CountLine" in blanks else row["CountLine"],
+                None if "CountGroups" in blanks else row["CountGroups"],
+                None if "CountGroupsSub" in blanks else row["CountGroupsSub"],
                 row["CountStudent_lecture"],
                 row["CountStudent_practical"],
                 row["CountStudent_laboratory"],

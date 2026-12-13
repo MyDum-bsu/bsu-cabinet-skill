@@ -10,7 +10,6 @@ import socket
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -517,7 +516,7 @@ def test_agent_mode_s6_triggers_mid_run_session_expiry_and_scores_recovery(tmp_p
     runner = _runner_mod()
     agent_script = tmp_path / "s6_agent.py"
     agent_script.write_text(
-        "\n".join(
+        "\n".join(  # noqa: FLY002 - keep the embedded script readable line by line
             [
                 "import os, time",
                 "from pathlib import Path",
