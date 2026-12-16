@@ -146,7 +146,7 @@ class _TableParser(HTMLParser):
         self.links: list[dict[str, str]] = []
         self.rating = _Rating()
         self._rating_b: str | None = None
-        self._rating_value: tuple[int, str] | None = None
+        self._rating_value: tuple[tuple[bool, bool], int, str] | None = None
         self._tbl: dict[str, Any] | None = None
         self._row: dict[str, Any] | None = None
         self._cell: dict[str, Any] | None = None
@@ -201,10 +201,11 @@ class _TableParser(HTMLParser):
         elif tag in ("td", "th") and self._row is not None:
             self._cell = {"tag": tag, "class": cls, "vl": attrs.get("vl", ""), "checked": None}
             self._cell.update({k: attrs[k] for k in ("key", "unit", "price", "special") if k in attrs})
-            if self._rating_b is not None and (
-                "pp-edit" in classes or "pp-no-edit" in classes or ("key" in attrs and self._rating_value is None)
-            ):
-                self._rating_value = (len(self._row["cells"]), attrs.get("tt", ""))
+            if self._rating_b is not None:
+                # A points or annotation cell can also have pp-no-edit.
+                priority = (bool(attrs.get("key")), "pp-edit" in classes or "pp-no-edit" in classes)
+                if any(priority) and (self._rating_value is None or priority > self._rating_value[0]):
+                    self._rating_value = (priority, len(self._row["cells"]), attrs.get("tt", ""))
             self._cell_parts = []
         elif self._cell is not None:
             if "checkbox-on" in classes:
@@ -258,7 +259,8 @@ class _TableParser(HTMLParser):
             elif cells:
                 self._tbl["rows"].append(self._row)
                 if self._rating_b is not None and self._rating_value is not None:
-                    self.rating.add_row(self._rating_b, cells, *self._rating_value)
+                    _, index, title = self._rating_value
+                    self.rating.add_row(self._rating_b, cells, index, title)
             self._row = None
         elif tag == "table" and self._tbl is not None:
             self.tables.append(self._tbl)

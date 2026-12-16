@@ -1057,3 +1057,192 @@ def test_trailing_room_and_metadata(tmp_path):
     book = _stacked(tmp_path, room="по 15.12")
     slot, = _find(None, book)["data"]["slots"]
     assert slot["room"] is None and slot["bounds"]["to"] == "2026-12-15"
+
+
+@pytest.mark.parametrize("exceptions", [None, {}, {"exceptions": []}])
+@pytest.mark.parametrize("same_group", [False, True])
+def test_unmerged_same_time_slots_unroll_without_exceptions(tmp_path, exceptions, same_group):
+    book = build_book_a(tmp_path / "parallel.xlsx", slots={
+        (0, 0, 3): "Алгоритмы (лаб.)\nПримерова А.С.",
+        (0, 0, 9): "Геометрия (пр.)\nПримерова А.С. (четн.)",
+    }, col_overrides={9: (1, "А")} if same_group else {})
+    doc = _find(None, book, period_from="2026-09-01", period_to="2026-09-30",
+                even_week_start="2026-09-07", exceptions=exceptions)
+    assert doc["status"] == "ok" and doc["issues"] == []
+    assert len(doc["data"]["conflicts"]) == int(same_group)
+    first, second = doc["data"]["slots"]
+    assert first["localStart"] == second["localStart"] == "08:00"
+    for slot in (first, second):
+        assert [i["date"] for i in slot["instances"]] == ["2026-09-07", "2026-09-21"]
+
+
+def _two_lessons(tmp_path, rows, *, overlap=False):
+    import openpyxl
+
+    book = _stacked(tmp_path, span=(3, 3))
+    wb = openpyxl.load_workbook(book)
+    ws = wb.active
+    ws.unmerge_cells("C22:C23")
+    for row, value in enumerate(rows, 21):
+        ws.cell(row, 3).value = value
+    if overlap:
+        ws.merge_cells("C22:D22")
+        ws.merge_cells("C21:D21")
+        ws.merge_cells("C23:D23")
+        # Only the right half of the previous teacher's merged span overlaps.
+        ws["D24"] = ws["C24"].value
+        ws["C24"] = None
+    wb.save(book)
+    return book
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+@pytest.mark.parametrize("rows,expected", [
+    (("Алгоритмы, лаб., нечетн.нед.", "Доцент Иванов И.И., ауд. 512",
+      "Базы данных, практ., четн.нед.", "Ст. пр. Петров П.П., ауд. 608"),
+     ("laboratory", "odd", "512")),
+    (("Алгоритмы, лекция", "Иванов И.И.", "Базы данных, четн.нед.", "Петров П.П."),
+     ("lecture", "unknown", None)),
+    (("Алгоритмы, лекция", "Иванов И.И.", "практ., четн.нед., ауд. 608", "Петров П.П."),
+     ("lecture", "unknown", None)),
+])
+def test_stacked_teachers_do_not_mix_metadata(tmp_path, rows, expected, overlap):
+    book = _two_lessons(tmp_path, rows, overlap=overlap)
+    slot, = _find(None, book, teacher="Иванов И.И.")["data"]["slots"]
+    assert slot["discipline"] == "Алгоритмы"
+    assert (slot["kind"], slot["phase"], slot["room"]) == expected
+    assert not any("conflict" in a["code"] for a in slot["ambiguities"])
+    assert not any("C23" in ref or "C24" in ref or "D24" in ref for ref in slot["sourceRanges"])
+    if rows[2].startswith("Базы"):
+        second, = _find(None, book, teacher="Петров П.П.")["data"]["slots"]
+        assert second["discipline"] == "Базы данных" and second["phase"] == "even"
+
+
+@pytest.mark.parametrize("middle,room,dates", [
+    ("ауд. 512", "512", []), ("512", "512", []), ("(08.10)", None, ["2026-10-08"]),
+])
+def test_stacked_teachers_keep_only_intervening_room_or_dates(tmp_path, middle, room, dates):
+    book = _two_lessons(tmp_path, ("Алгоритмы, лекция", "Иванов И.И.", middle, "Петров П.П., ауд. 608"))
+    slot, = _find(None, book, teacher="Иванов И.И.")["data"]["slots"]
+    assert slot["room"] == room and slot["explicitDates"] == dates
+
+
+@pytest.mark.parametrize("label,name", [
+    ("Ст. преподаватель Иванов И.И.", "Иванов И.И."),
+    ("Доц., к.ф.-м.н. Петров П.П.", "Петров П.П."),
+    ("И. о. доцента, д.т.н. Иванов И.И.", "Иванов И.И."),
+    ("Cт преподаватель, к.н. Петров П.П.", "Петров П.П."),
+])
+def test_stacked_rank_and_degree_do_not_hide_context(tmp_path, label, name):
+    book = _stacked(tmp_path, teacher=label, title="Алгоритмы, лекция", room="ауд. 512 (08.10)")
+    slot, = _find(None, book, teacher=name)["data"]["slots"]
+    assert slot["discipline"] == "Алгоритмы" and slot["kind"] == "lecture"
+    assert slot["room"] == "512" and slot["explicitDates"] == ["2026-10-08"]
+
+
+def test_inline_title_still_reads_room_and_metadata_below(tmp_path):
+    book = _stacked(tmp_path, teacher="Алгоритмы, лекция\nПримерова А.С.", room="512 четн.нед. (08.10)")
+    slot, = _find(None, book)["data"]["slots"]
+    assert slot["discipline"] == "Алгоритмы" and slot["kind"] == "lecture"
+    assert (slot["room"], slot["phase"], slot["explicitDates"]) == ("512", "even", ["2026-10-08"])
+
+
+@pytest.mark.parametrize("label", [
+    "Алгоритмы (ауд. 512, 514)", "Алгоритмы (1.5 часа)", "Алгоритмы (ч. 1, 2)",
+    "Лабораторная работа - 1, 2",
+])
+def test_numeric_labels_are_not_dates(tmp_path, label):
+    book = _stacked(tmp_path, title=label, teacher=TEACHER + " еженедельно")
+    slot, = _find(None, book, period_from="2026-09-01", period_to="2026-09-30")["data"]["slots"]
+    assert "dates-ambiguous" not in {a["code"] for a in slot["ambiguities"]}
+    assert not slot["explicitDates"] and len(slot["instances"]) == 5
+
+
+@pytest.mark.parametrize("separator", ["\n", "; ", ", "])
+@pytest.mark.parametrize("prefix", ["Алгоритмы, лекция, еженедельно, ", "Алгоритмы (лекция) еженедельно "])
+def test_handover_keeps_shared_prefix_and_per_teacher_rooms(tmp_path, separator, prefix):
+    book = build_book_a(tmp_path / "handover.xlsx", slots={
+        (1, 0, 9): (prefix + "Примерова А.С., ауд. 512 (01.09-03.10)" + separator
+                    + "Тестовая Б.В. с 05.10 по 28.11, ауд. 608"),
+    })
+    for name, start, end, room, count in [
+        (TEACHER, "2026-09-01", "2026-10-03", "512", 5),
+        ("Тестовая Б.В.", "2026-10-05", "2026-11-28", "608", 8),
+    ]:
+        doc = _find(None, book, teacher=name, period_from="2026-09-01", period_to="2026-11-30")
+        slot, = doc["data"]["slots"]
+        assert slot["discipline"] == "Алгоритмы"
+        assert (slot["kind"], slot["phase"], slot["room"]) == ("lecture", "every", room)
+        assert (slot["bounds"]["from"], slot["bounds"]["to"]) == (start, end)
+        assert len(slot["instances"]) == count
+
+
+def test_book_byte_limit_blocks_before_unpacking(book_a, monkeypatch):
+    size = book_a.stat().st_size
+    monkeypatch.setattr(schedule_mod, "MAX_BOOK_BYTES", size)
+    assert _find(None, book_a)["status"] == "ok"
+    monkeypatch.setattr(schedule_mod, "MAX_BOOK_BYTES", size - 1)
+    monkeypatch.setattr(schedule_mod.zipfile, "ZipFile", Mock(side_effect=AssertionError))
+    doc = _find(None, book_a)
+    assert doc["status"] == "blocked" and _codes(doc) == ["book-format"]
+    assert doc["issues"][0]["actual"] == size
+
+
+def _assert_empty_slots(doc, code):
+    assert _codes(doc) == [code]
+    assert doc["data"] == {
+        "teacher": TEACHER, "bookId": None, "sha": None, "scope": None,
+        "slots": [], "conflicts": [], "period": {"from": "2026-09-01", "to": "2026-09-30"},
+    }
+
+
+@pytest.mark.parametrize("source", ["file", "stdin", "text-stdin"])
+def test_schedule_cli_enforces_json_index_byte_limit(book_a, tmp_path, capsys, monkeypatch, source):
+    import io
+    import json
+    import sys
+
+    blob = json.dumps(_index_doc(book_a), ensure_ascii=False).encode()
+    path = tmp_path / "index.json"
+    path.write_bytes(blob)
+    for size in (len(blob), len(blob) - 1):
+        monkeypatch.setattr(schedule_mod, "MAX_INDEX_BYTES", size)
+        if source != "file":
+            stream = io.StringIO(blob.decode()) if source == "text-stdin" else io.TextIOWrapper(io.BytesIO(blob))
+            monkeypatch.setattr(sys, "stdin", stream)
+        doc = _schedule_cli(capsys, path if source == "file" else "-", "--book", book_a,
+                            "--from", "2026-09-01", "--to", "2026-09-30", "--even-week-start", "2026-09-07",
+                            code=0 if size == len(blob) else 2)
+        if size == len(blob):
+            assert doc["data"]["bookId"] == "ID-A"
+        else:
+            _assert_empty_slots(doc, "index-too-large")
+
+
+def test_schedule_cli_blocked_documents_keep_default_data(tmp_path, capsys, book_a):
+    import json
+
+    from bsu_cabinet.public_cli import main
+
+    path = tmp_path / "input"
+    assert main(["schedule-index", "--file", str(path)]) == 2
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["schema"] == "bsu.index/1" and doc["status"] == "blocked"
+    assert doc["data"] == {"folderId": None, "source": None, "observedAt": None, "books": []}
+    period = ("--from", "2026-09-01", "--to", "2026-09-30")
+    _assert_empty_slots(_schedule_cli(capsys, "--book", path, *period, code=2), "input-invalid")
+    path.write_text("[]")
+    _assert_empty_slots(_schedule_cli(capsys, path, *period, code=2), "input-invalid")
+    _assert_empty_slots(_schedule_cli(capsys, "--book", book_a, "--exceptions", path, *period, code=2),
+                        "exception-invalid")
+    path.write_text(json.dumps(index_document(b"", source="demo", observed_at="t")))
+    _assert_empty_slots(_schedule_cli(capsys, path, *period, code=2), "markup-unrecognized")
+
+
+def test_adjacent_teacher_ends_scan_before_following_room(tmp_path):
+    book = _two_lessons(tmp_path, ("Алгоритмы, лекция", "Иванов И.И.",
+                                   "Базы данных, практ., Петров П.П.", "ауд. 608 четн.нед."))
+    first, = _find(None, book, teacher="Иванов И.И.")["data"]["slots"]
+    second, = _find(None, book, teacher="Петров П.П.")["data"]["slots"]
+    assert (first["room"], first["phase"]) == (None, "unknown")
+    assert (second["room"], second["phase"]) == ("608", "even")

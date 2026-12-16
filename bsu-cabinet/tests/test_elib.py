@@ -384,3 +384,44 @@ def test_connection_failure_exit_and_retention(tmp_path, monkeypatch, capsys, pd
             _metadata(data, origin)
         else:
             assert not any(data.values())
+
+
+@pytest.mark.parametrize("year", ["２０２６", "٢٠٢٦", "202६"])
+def test_search_rejects_non_ascii_year_before_fetch(capsys, monkeypatch, year):
+    def unexpected_fetch(*args):
+        pytest.fail("invalid year reached the transport")
+
+    monkeypatch.setattr(elib, "_html", unexpected_fetch)
+    _cli(capsys, "elib-search", "--query", "demo", "--year", year, code=2, issue="year-invalid")
+
+
+@pytest.mark.parametrize("limit", [1, 3, 5])
+def test_pdftotext_fallback_counts_all_pages_but_returns_only_requested_pages(monkeypatch, limit):
+    if not shutil.which("pdftotext") or not shutil.which("pdfinfo"):
+        pytest.skip("Poppler utilities not installed")
+
+    def broken(*args):
+        raise ValueError
+
+    monkeypatch.setattr(elib, "PdfReader", broken)
+    pdf = elib._extract(_pdf(count=3), limit, 1000)
+    assert pdf["extractor"] == "pdftotext" and pdf["pagesTotal"] == 3
+    assert pdf["truncated"] is (limit < 3)
+    assert pdf["pagesExtracted"] == pdf["text"].count("Demo syllabus") == min(limit, 3)
+
+
+@pytest.mark.parametrize("limit,total,truncated", [(1, None, True), (3, 3, False)])
+def test_pdftotext_probes_next_page_when_pdfinfo_missing(tmp_path, monkeypatch, limit, total, truncated):
+    converter = shutil.which("pdftotext")
+    if not converter:
+        pytest.skip("pdftotext not installed")
+    (tmp_path / "pdftotext").symlink_to(converter)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    def broken(*args):
+        raise ValueError
+
+    monkeypatch.setattr(elib, "PdfReader", broken)
+    pdf = elib._extract(_pdf(count=3), limit, 1000)
+    assert pdf["pagesTotal"] == total and pdf["truncated"] is truncated
+    assert pdf["pagesExtracted"] == pdf["text"].count("Demo syllabus") == limit

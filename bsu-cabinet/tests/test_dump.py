@@ -184,3 +184,19 @@ def test_non_rating_pages_and_optional_attributes():
     header, value = table["rows"][0]["cells"]
     assert (header["key"], header["unit"], header["price"], header["special"]) == ("x", "", "2", "bool")
     assert "key" not in value
+
+
+@pytest.mark.parametrize("value_class", ["pp-edit", "pp-no-edit", ""])
+def test_rating_keyed_value_survives_unkeyed_noneditable_points(value_class):
+    html = f"""
+    <table class="table-pts" b="0"><tr>
+      <td>4.3</td><td>Program</td><td class="pp-no-edit">units</td>
+      <td class="{value_class}" key="1.4.3" tt="Syllabus" price="20">2</td>
+      <td class="pp-no-edit">40</td><td class="pp-no-edit">Demo</td>
+    </tr></table>
+    """
+    section, = parse_html(html)["rating"]["sections"]
+    item, = section["items"]
+    assert (item["key"], item["value"], item["points"], item["anno"]) == ("1.4.3", "2", "40", "Demo")
+    assert item["editable"] == (value_class == "pp-edit")
+    assert item["title"] == "Syllabus" and item["price"] == "20"

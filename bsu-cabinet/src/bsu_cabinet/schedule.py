@@ -7,6 +7,7 @@ import io
 import re
 import zipfile
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 
 import openpyxl
 from openpyxl.utils import get_column_letter
@@ -167,25 +168,25 @@ def parse_index_html(blob: bytes) -> tuple[list[dict], bool]:
     return list(by_id.values()), bool(by_id)
 
 
+def index_data(*, source=None, observed_at=None, folder_id=None):
+    return {"folderId": folder_id, "observedAt": observed_at, "source": source, "books": []}
+
+
 def index_document(blob: bytes, *, source: str, observed_at: str) -> dict:
     """Документ bsu.index/1 из разметки папки (локальные байты)."""
     issues: list[dict] = []
     m = _FOLDER_ID_RE.search(source)
     folder_id = (m.group(1) or m.group(2)) if m else None
+    data = index_data(source=source, observed_at=observed_at, folder_id=folder_id)
     if len(blob) > MAX_INDEX_BYTES:
         issues.append(issue(
             "index-too-large", source=source,
             expected=f"≤{MAX_INDEX_BYTES} байт", actual=len(blob),
             next="индекс усечён — выбор редакции по неполному списку "
                  "запрещён"))
-        return envelope("bsu.index/1", status_of(issues), {
-            "folderId": folder_id,
-            "observedAt": observed_at,
-            "source": source,
-            "books": [],
-        }, issues)
+        return envelope("bsu.index/1", status_of(issues), data, issues)
     entries, recognized = parse_index_html(blob)
-    books: list[dict] = []
+    books = data["books"]
     if not recognized:
         issues.append(issue(
             "markup-unrecognized", source=source,
@@ -207,12 +208,7 @@ def index_document(blob: bytes, *, source: str, observed_at: str) -> dict:
             "book-list-empty", source=source,
             expected="хотя бы один файл расписания XLSX",
             next="проверить папку или указать иной источник"))
-    return envelope("bsu.index/1", status_of(issues), {
-        "folderId": folder_id,
-        "observedAt": observed_at,
-        "source": source,
-        "books": books,
-    }, issues)
+    return envelope("bsu.index/1", status_of(issues), data, issues)
 
 
 def fetch_index_document(url: str = FPMI_SCHEDULE_FOLDER_URL, *, fetch=None, client=None) -> dict:
@@ -220,9 +216,7 @@ def fetch_index_document(url: str = FPMI_SCHEDULE_FOLDER_URL, *, fetch=None, cli
         blob = _fetch(url, fetch, client, "schedule-index", MAX_INDEX_BYTES)
     except Exception as exc:  # noqa: BLE001 - injectable transport
         issues = [_fetch_issue(exc, "index")]
-        return envelope("bsu.index/1", status_of(issues), {
-            "folderId": None, "observedAt": None, "source": None, "books": [],
-        }, issues)
+        return envelope("bsu.index/1", status_of(issues), index_data(), issues)
     return index_document(blob, source=url,
                           observed_at=datetime.now().isoformat(timespec="seconds"))
 
@@ -482,8 +476,9 @@ def _resolve_grid(ws, merges, day_col, time_cols, data_start, scope_row=0):
 
 
 _RANK_RE = re.compile(
-    r"\b(?:[СC]тарш\w*\s+преподавател\w*|[СC]т\.?\s*пр(?:еп)?\.?|"
-    r"профессор|проф\.?|доцент|доц\.?|ассистент|асс\.?|преподавател\w*|"
+    r"\b(?:(?:[СC]тарш\w*\s+|[СC]т\.?\s*)преподавател\w*|[СC]т\.?\s*пр(?:еп)?\.?|"
+    r"[кд]\.(?:ф\.-м\.|[тпэиюг]\.)?н\.?|и\.?\s*о\.?|"
+    r"профессора?|проф\.?|доцента?|доц\.?|ассистент|асс\.?|преподавател\w*|"
     r"преп\.?|зав\.?\s*каф\w*)(?!\w)", re.IGNORECASE)
 
 
@@ -537,7 +532,8 @@ def _bound_year(month: int, scope_year: str) -> int:
     return y1 if month >= 9 else y1 + 1
 
 
-_DM = r"\d{1,2}\.\d{1,2}(?:\.(?:\d{4}|\d{2}))?"
+_DATE_TOKEN_RE = re.compile(r"\b\d{1,2}\.\d{2}\b")
+_DM = r"\d{1,2}\.\d{2}(?:\.(?:\d{4}|\d{2}))?"
 _RANGE_RE = re.compile(rf"(?<![\d.])({_DM})\s*[-–—]\s*({_DM})(?![\d.])")
 _BOUND_RE = re.compile(rf"\b(с|по)\s*({_DM})(?![\d.])", re.IGNORECASE)
 _PAREN_RE = re.compile(r"\(([^()]*)\)")
@@ -603,7 +599,7 @@ def _calendar(text: str, year: str):
     def explicit(m):
         nonlocal invalid
         t = m[1].strip()
-        if not re.search(r"\d[.,;]", t):
+        if not _DATE_TOKEN_RE.search(t):
             return m[0]
         if match := _RANGE_RE.fullmatch(t):
             return bare_range(match)
@@ -624,13 +620,12 @@ def _calendar(text: str, year: str):
         return explicit(m)
 
     text = _PAREN_RE.sub(explicit, text)
-    if re.search(r"\(\s*\d{1,2}[,.;][^()\n]*(?:\n|$)", text):
+    if any(_DATE_TOKEN_RE.search(m[0]) for m in re.finditer(r"\(\s*\d[^()\n]*(?:\n|$)", text)):
         invalid = True
     text = _RANGE_RE.sub(bare_range, text)
     text = _BOUND_RE.sub(bound, text)
     text = _TRAILING_RE.sub(trailing, text)
-    text = _TRAILING_LIST_RE.sub(
-        lambda m: explicit(m) if re.search(r"\d\.\d", m[1]) else m[0], text)
+    text = _TRAILING_LIST_RE.sub(explicit, text)
     if bounds["from"] and bounds["to"] and bounds["from"] > bounds["to"]:
         invalid = True
     return bounds, [] if invalid else sorted(dates), invalid, text
@@ -666,10 +661,10 @@ def _alt_time_of(text: str) -> dict | None:
 
 
 def _discipline_of(text: str) -> str | None:
-    text = _RANK_RE.sub(" ", text)
     for line in text.splitlines():
         # A single-cell assignment can have a title before the teacher.
         line = _TEACHER_RE.split(line, maxsplit=1)[0]
+        line = _RANK_RE.sub(" ", line)
         line = _ROOM_RE.sub("", line)
         line = _TIME_AT_RE.sub("", _TIME_RE.sub("", line))
         line = re.sub(r"\b(?:не\s*)?ч[её]тн\w*\.?\s*(?:нед\w*\.?)?|еженедельн\w*|"
@@ -688,18 +683,33 @@ def _assignments(text, year):
     teachers = [t["text"] for t in _teachers_in(text)]
     if len(teachers) > 1 and _has_bounds(text):
         shared = [line for line in text.splitlines() if not _TEACHER_RE.search(line)]
-        local = [line for line in text.splitlines() if _TEACHER_RE.search(line)]
-        clauses = [part for part in re.split(r"[,;]", "\n".join(local)) if _TEACHER_RE.search(part)]
+        local = "\n".join(line for line in text.splitlines() if _TEACHER_RE.search(line))
+        names = list(_TEACHER_RE.finditer(local))
+        if len(names) != len(teachers):
+            return [(teachers, text, True)]
+        start = names[0].start()
+        prefix = local[:start]
+        if _has_bounds(prefix) or _ROOM_RE.search(prefix):
+            start = 0
+        else:
+            shared.append(prefix)
+        # A comma before a room belongs to that teacher. Split only at the
+        # last separator before the next name, keeping each interval intact.
+        clauses = []
+        for prev, following in pairwise(names):
+            split = max(local.rfind(sep, prev.end(), following.start()) for sep in ",;\n")
+            if split < 0:
+                return [(teachers, text, True)]
+            clauses.append(local[start:split])
+            start = split + 1
+        clauses.append(local[start:])
         paired = []
-        for clause in clauses:
+        for teacher, clause in zip(teachers, clauses, strict=True):
             bounds, _, invalid, _ = _calendar(clause, year)
-            if (len(_teachers_in(clause)) == 1 and not invalid
-                    and bounds["from"] and bounds["to"]):
-                metadata = "\n".join([*shared, clause])
-                paired.append(([_TEACHER_RE.search(clause)[0]], metadata, False))
-        if len(paired) == len(teachers):
-            return paired
-        return [(teachers, text, True)]
+            if invalid or not bounds["from"] or not bounds["to"]:
+                return [(teachers, text, True)]
+            paired.append(([teacher], "\n".join([*shared, clause]), False))
+        return paired
     return [(teachers, text, False)]
 
 
@@ -734,11 +744,13 @@ def _neighbors(ws, merges, rows, c):
         raw = ws.cell(r0, c0).value
         # Excel may store a standalone lesson date as a native date in the room row.
         value = f"({raw:%d.%m.%Y})" if isinstance(raw, date) else _eff_label(ws, merges, r, c)
-        if value and not _teachers_in(value):
+        if _TEACHER_RE.search(value):
+            break
+        if value:
             yield value, ref
 
 
-def _column_context(ws, merges, area, block, c, text, year):
+def _column_context(ws, merges, area, block, c, text, year, next_t):
     r0, _, r1, _ = area
     t0, _, t1, _ = block
     title = _discipline_of(_calendar(text, year)[3])
@@ -752,10 +764,20 @@ def _column_context(ws, merges, area, block, c, text, year):
             title = _discipline_of(_calendar(value, year)[3])
             if title:
                 break
-        for value, ref in _neighbors(ws, merges, range(r1 + 1, t1 + 1), c):
+    if t1 > t0:
+        for value, ref in _neighbors(ws, merges, range(r1 + 1, next_t or t1 + 1), c):
+            _, _, invalid, masked = _calendar(value, year)
+            rest = masked.strip()
+            if next_t:
+                # The next lesson can start with a discipline above its teacher.
+                # Only an unambiguous room or date belongs to the current lesson.
+                room_only = re.fullmatch(r"(?:ауд(?:итория)?\.?\s*)?\d+[\w/-]*", rest, re.IGNORECASE)
+                if invalid or (rest and not room_only):
+                    break
             parts.append(value)
             refs.append(ref)
-            rest = _calendar(value, year)[3].strip()
+            if room_match:
+                continue
             match = _ROOM_RE.search(rest)
             if match:
                 room = match[1]
@@ -801,6 +823,11 @@ def _metadata(text, extra, year, band, cell, ambiguous_handover, multiple):
 def _cell_slots(ws, merges, cols, day, r, c, text, year, base_col, alt_col):
     area = _area(merges, r, c)
     block = _area(merges, r, base_col) if base_col else (r, c, r, c)
+    # A later assignment can overlap just part of a merged teacher's span.
+    next_t = next((
+        row for row in range(area[2] + 1, block[2] + 1)
+        if any(_TEACHER_RE.search(_eff_label(ws, merges, row, col)) for col in range(c, area[3] + 1))
+    ), None)
     cell = _cellref(ws, r, c)
     refs = [day["ref"], _ref(ws, merges, r, c)]
     times = None
@@ -818,7 +845,7 @@ def _cell_slots(ws, merges, cols, day, r, c, text, year, base_col, alt_col):
         for cc in range(c, area[3] + 1):
             if cc not in cols:
                 continue
-            title, room, extra, sources = _column_context(ws, merges, area, block, cc, text, year)
+            title, room, extra, sources = _column_context(ws, merges, area, block, cc, clause, year, next_t)
             meta = _metadata(clause, extra, year, cols[cc]["band"], cell, handover, len(teachers) > 1)
             meta["altTime"] = meta["altTime"] or alt
             a = meta["altTime"] or {}
@@ -861,7 +888,7 @@ def parse_schedule_book(blob: bytes, *, scope_req: dict) -> tuple[dict, list[dic
         return data, issues
     if len(blob) > MAX_BOOK_BYTES:
         issues.append(issue(
-            "book-too-large", expected=f"≤{MAX_BOOK_BYTES} байт",
+            "book-format", expected=f"≤{MAX_BOOK_BYTES} байт",
             actual=len(blob), next="книга превышает лимит размера"))
         return data, issues
     try:
@@ -1060,13 +1087,13 @@ def _valid_exception(exc):
     return True
 
 
-def _apply_exceptions(slots: list[dict], exceptions: list[dict], issues: list[dict]) -> None:
+def _apply_exceptions(slots: list[dict], exceptions: list[dict], issues: list[dict]) -> bool:
     # Resolve every target against the original snapshot, including cancelled dates.
     originals = [(s, i, i["date"]) for s in slots for i in s["instances"]]
     used = set()
     if not isinstance(exceptions, list):
         issues.append(issue("exception-invalid", field="exceptions"))
-        return
+        return False
     for exc in exceptions:
         if not _valid_exception(exc):
             issues.append(issue("exception-invalid", field="exceptions"))
@@ -1103,6 +1130,7 @@ def _apply_exceptions(slots: list[dict], exceptions: list[dict], issues: list[di
         used.add(key)
     for slot in slots:
         slot["instances"].sort(key=lambda i: (i["date"], i["localStart"] or ""))
+    return bool(used)
 
 
 def _check_collisions(slots, issues):
@@ -1162,6 +1190,17 @@ def _expand(slots, start, end, anchor, issues):
                             expected=f"≤{MAX_SERIES_INSTANCES} экземпляров на слот"))
 
 
+def slots_data(teacher, period_from, period_to, *, book_id=None, book_bytes=None):
+    return {
+        "bookId": book_id,
+        "sha": hashlib.sha256(book_bytes).hexdigest() if book_bytes else None,
+        "scope": None,
+        "teacher": teacher,
+        "period": {"from": period_from, "to": period_to},
+        "slots": [], "conflicts": [],
+    }
+
+
 def schedule_find_document(index_doc: dict | None, *, year: str, semester: int,
                            course: int, teacher: str,
                            book_bytes: bytes | None = None,
@@ -1203,14 +1242,7 @@ def schedule_find_document(index_doc: dict | None, *, year: str, semester: int,
         except Exception as exc:  # noqa: BLE001 - injectable transport
             issues.append(_fetch_issue(exc, "book"))
 
-    data: dict = {
-        "bookId": (entry or {}).get("id"),
-        "sha": hashlib.sha256(book_bytes).hexdigest() if book_bytes else None,
-        "scope": None,
-        "teacher": teacher,
-        "period": {"from": period_from, "to": period_to},
-        "slots": [], "conflicts": [],
-    }
+    data = slots_data(teacher, period_from, period_to, book_id=(entry or {}).get("id"), book_bytes=book_bytes)
     if book_bytes is None:
         return envelope("bsu.slots/1", status_of(issues), data, issues)
 
@@ -1305,9 +1337,9 @@ def schedule_find_document(index_doc: dict | None, *, year: str, semester: int,
                 issues.append(issue("period-too-large", field="period"))
             else:
                 _expand(data["slots"], start, end, even, issues)
-    if exceptions is not None:
+    if exceptions is not None and exceptions != {}:
         entries = exceptions.get("exceptions") if isinstance(exceptions, dict) else None
-        _apply_exceptions(data["slots"], entries, issues)
-    _check_collisions(data["slots"], issues)
+        if _apply_exceptions(data["slots"], entries, issues):
+            _check_collisions(data["slots"], issues)
 
     return envelope("bsu.slots/1", status_of(issues), data, issues)

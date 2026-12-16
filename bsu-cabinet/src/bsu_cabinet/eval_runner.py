@@ -195,6 +195,7 @@ class _MockPublicServer(ThreadingHTTPServer):
                 with mock._lock:
                     mock._requests.append({
                         "method": self.command, "path": url.path, "query": url.query, "status": int(code),
+                        "has_auth_headers": bool(self.headers.get("Cookie") or self.headers.get("Authorization")),
                     })
                 super().send_response(code, message)
 
@@ -833,10 +834,12 @@ def _build_agent_env(
     pp_parts = [src_dir] + ([existing_pp] if existing_pp else [])
     env["PYTHONPATH"] = os.pathsep.join(pp_parts)
 
-    py_bin = str(Path(sys.executable).resolve().parent)
-    existing_path = env.get("PATH", "")
-    if py_bin not in existing_path.split(os.pathsep):
-        env["PATH"] = f"{py_bin}{os.pathsep}{existing_path}" if existing_path else py_bin
+    # Resolving a venv symlink skips its installed console scripts.
+    executable = Path(sys.executable)
+    bins = [str(executable.parent), str(executable.resolve().parent)]
+    if env.get("PATH"):
+        bins.extend(env["PATH"].split(os.pathsep))
+    env["PATH"] = os.pathsep.join(dict.fromkeys(bins))
     return env
 
 

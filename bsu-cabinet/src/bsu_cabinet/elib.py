@@ -254,7 +254,7 @@ def elib_search_document(
     data = {"items": [], "totalResults": None, "url": None}
     if not (query or author or doc_type):
         return _result(_SEARCH, data, "query-empty")
-    if year is not None and not re.fullmatch(r"\d{4}", str(year)):
+    if year is not None and not re.fullmatch(r"[0-9]{4}", str(year)):
         return _result(_SEARCH, data, "year-invalid")
     if not 1 <= limit <= 50 or start < 0:
         return _result(_SEARCH, data, "limit-invalid" if not 1 <= limit <= 50 else "start-invalid")
@@ -297,8 +297,20 @@ _HEADING = re.compile(
 )
 
 
+def _pdf_page_count(blob):
+    try:
+        info = subprocess.run(
+            ["pdfinfo", "-"], input=blob, capture_output=True, check=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(rb"^Pages:\s*([0-9]+)\s*$", info.stdout, re.MULTILINE)
+    return int(match[1]) if match else None
+
+
 def _extract(blob, max_pages, max_chars):
     total = None
+    more_pages = False
     try:
         reader = PdfReader(io.BytesIO(blob))
         total = len(reader.pages)
@@ -314,9 +326,13 @@ def _extract(blob, max_pages, max_chars):
     except Exception:  # noqa: BLE001 - fallback on any PDF parser failure
         if not shutil.which("pdftotext"):
             return None
+        if total is None:
+            total = _pdf_page_count(blob)
+        # If pdfinfo is unavailable, probe one extra page without returning it.
+        limit = max_pages + 1 if total is None else max_pages
         try:
             result = subprocess.run(
-                ["pdftotext", "-f", "1", "-l", str(max_pages), "-", "-"],
+                ["pdftotext", "-f", "1", "-l", str(limit), "-", "-"],
                 input=blob,
                 capture_output=True,
                 check=True,
@@ -326,9 +342,14 @@ def _extract(blob, max_pages, max_chars):
         except (OSError, subprocess.SubprocessError):
             return None
         pages = result.stdout.decode("utf-8", errors="replace").removesuffix("\f").split("\f")
+        if total is None:
+            more_pages = len(pages) > max_pages
+            if not more_pages:
+                total = len(pages)
+        pages = pages[:max_pages]
         extractor = "pdftotext"
     text = "\n".join(pages).strip()
-    truncated = len(text) > max_chars or (total is not None and total > len(pages))
+    truncated = more_pages or len(text) > max_chars or (total is not None and total > len(pages))
     text = text[:max_chars]
     headings = [line.strip() for line in text.splitlines() if _HEADING.match(line.strip())][:60]
     return {

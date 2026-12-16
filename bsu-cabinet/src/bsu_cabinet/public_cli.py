@@ -71,6 +71,13 @@ def _read(path, limit):
         return f.read(limit + 1)
 
 
+def _blocked_schedule(command, args, issues):
+    if command == "schedule-index":
+        return envelope("bsu.index/1", STATUS_BLOCKED, schedule.index_data(), issues)
+    data = schedule.slots_data(args["teacher"], args["period_from"], args["period_to"])
+    return envelope("bsu.slots/1", STATUS_BLOCKED, data, issues)
+
+
 def _schedule(command, client, args):
     folder = args.pop("folder")
     if command == "schedule-index":
@@ -86,19 +93,28 @@ def _schedule(command, client, args):
     path = args.pop("index_path")
     book = args.pop("book")
     if path is not None:
-        index = json.load(sys.stdin) if path == "-" else json.loads(Path(path).read_text("utf-8"))
+        limit = schedule.MAX_INDEX_BYTES
+        if path == "-":
+            raw = getattr(sys.stdin, "buffer", sys.stdin).read(limit + 1)
+            if isinstance(raw, str):
+                raw = raw.encode("utf-8")
+        else:
+            raw = _read(Path(path), limit)
+        if len(raw) > limit:
+            return _blocked_schedule(command, args, [issue("index-too-large", expected=limit)])
+        index = json.loads(raw.decode("utf-8"))
         if not isinstance(index, dict):
             raise ValueError("invalid index")
     elif book is None and args["url"] is None:
         index = schedule.fetch_index_document(folder, client=client)
     if index and index.get("status") == STATUS_BLOCKED:
-        return envelope("bsu.slots/1", STATUS_BLOCKED, {"slots": []}, index["issues"])
+        return _blocked_schedule(command, args, index["issues"])
     if book:
         args["book_bytes"] = _read(book, schedule.MAX_BOOK_BYTES)
     if args["exceptions"]:
         args["exceptions"] = json.loads(args["exceptions"].read_text("utf-8"))
         if not isinstance(args["exceptions"], dict):
-            return envelope("bsu.slots/1", STATUS_BLOCKED, {"slots": []}, [issue("exception-invalid")])
+            return _blocked_schedule(command, args, [issue("exception-invalid")])
     return schedule.schedule_find_document(index, client=client, **args)
 
 
@@ -121,10 +137,7 @@ def main(argv=None) -> int:
                 try:
                     doc = _schedule(command, client, args)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-                    schema = "bsu.index/1" if command == "schedule-index" else "bsu.slots/1"
-                    doc = envelope(
-                        schema, STATUS_BLOCKED, {}, [issue("input-invalid", actual=type(exc).__name__)]
-                    )
+                    doc = _blocked_schedule(command, args, [issue("input-invalid", actual=type(exc).__name__)])
     print(dumps(doc))
     return exit_code(doc)
 
