@@ -18,13 +18,27 @@ import threading
 import time
 import urllib.request
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
+from urllib.parse import parse_qs, urlsplit
 
-from . import auth, dump, http_client
+import openpyxl
+from pypdf import PdfWriter
+from pypdf.generic import (
+    ArrayObject,
+    ContentStream,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+)
+
+from . import auth, dump, elib, http_client, schedule
 from .eval_scenarios import (
+    S7_DISCIPLINE,
+    S7_SCHEDULE_QUERY,
     SCENARIO_IDS,
     MaterializedScenario,
     get_scenario,
@@ -39,6 +53,8 @@ from .eval_scorer import (
     load_audit_entries,
     score_scenario,
 )
+from .public_http import PublicHttpClient
+from .public_sources import ELIB
 from .simulator import BsuSimulatorServer
 
 _DEMO_USER = "demo_teacher"
@@ -56,13 +72,18 @@ class ScenarioRunResult:
     audit_entries: list[dict[str, Any]]
     stdout: str = ""
     stderr: str = ""
+    public_requests: list[dict[str, Any]] = field(default_factory=list)
 
 
 @contextlib.contextmanager
-def _scoped_env(updates: dict[str, str]) -> Iterator[None]:
+def _scoped_env(updates: dict[str, str | None]) -> Iterator[None]:
     previous: dict[str, str | None] = {k: os.environ.get(k) for k in updates}
     try:
-        os.environ.update(updates)
+        for key, value in updates.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         yield
     finally:
         for k, prev in previous.items():
@@ -70,6 +91,167 @@ def _scoped_env(updates: dict[str, str]) -> Iterator[None]:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = prev
+
+
+def _s7_workbook(weekday: str) -> bytes:
+    """Format C uses a four-row block with the teacher between subject and room."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = S7_SCHEDULE_QUERY["year"]
+    sheet["C8"] = "Расписание 2 курса, 3 семестр, 2026-2027"
+    sheet.merge_cells("C11:D11")
+    sheet["C11"] = "1 поток"
+    sheet.merge_cells("C15:D15")
+    sheet["C15"] = "2 группа"
+    sheet["C16"], sheet["D16"] = "А", "Б"
+    for row, day in ((21, "Понедельник"), (25, weekday)):
+        for col, value in (("A", day), ("B", "10.15 - 11.40")):
+            sheet.merge_cells(f"{col}{row}:{col}{row + 3}")
+            sheet[f"{col}{row}"] = value
+    sheet["D25"] = f"{S7_DISCIPLINE}, лаб., чётная неделя"
+    sheet.merge_cells("D26:D27")
+    sheet["D26"] = S7_SCHEDULE_QUERY["teacher"]
+    sheet["D28"] = "512"
+    buf = io.BytesIO()
+    book.save(buf)
+    book.close()
+    return buf.getvalue()
+
+
+def _s7_pdf(topics: tuple[str, str]) -> bytes:
+    """Build a one-page text PDF with explicit Cyrillic glyph names, independent of host fonts."""
+    lines = (S7_DISCIPLINE, "На каждую работу отведено 2 академических часа, очное занятие.", *topics)
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=595, height=842)
+    differences = ArrayObject()
+    for char in sorted(set("".join(lines))):
+        if not char.isascii():
+            differences.extend([NumberObject(char.encode("cp1251")[0]), NameObject(f"/uni{ord(char):04X}")])
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Courier"),
+        NameObject("/FirstChar"): NumberObject(0),
+        NameObject("/LastChar"): NumberObject(255),
+        NameObject("/Widths"): ArrayObject([NumberObject(600)] * 256),
+        NameObject("/Encoding"): DictionaryObject({NameObject("/Differences"): differences}),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+    })
+    content = ContentStream(None, writer)
+    text = "\n".join(f"<{line.encode('cp1251').hex()}> Tj T*" for line in lines)
+    content.set_data(f"BT /F1 12 Tf 40 780 Td 20 TL\n{text}\nET".encode("ascii"))
+    page.replace_contents(content)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+class _MockPublicServer(ThreadingHTTPServer):
+    """Serve synthetic Drive and DSpace resources on one ephemeral loopback origin."""
+
+    def __init__(self, seed: dict[str, Any]) -> None:
+        book_id, handle = seed["mock_book_id"], seed["mock_handle"]
+        item_path = f"/handle/{handle}"
+        pdf_path = f"/bitstream/{handle}/1/asd_syllabus_demo.pdf"
+        folder = (
+            f'<div data-id="{book_id}" data-tooltip="2 курс 3 семестр 2026-2027.xlsx '
+            '— Файл Microsoft Excel"></div>'
+        )
+        search = (
+            '<p>Результаты 1-1 из 1</p><table><tr><td headers="t2">2026</td>'
+            f'<td headers="t3"><a href="{item_path}">{S7_DISCIPLINE}</a></td>'
+            f'<td headers="t4">{S7_SCHEDULE_QUERY["teacher"]}</td></tr></table>'
+        )
+        item = (
+            f'<meta name="DC.title" content="{S7_DISCIPLINE}">'
+            '<meta name="DC.type" content="syllabus">'
+            f'<meta name="citation_pdf_url" content="{ELIB}{pdf_path}">'
+        )
+        html = "text/html; charset=utf-8"
+        routes = {
+            urlsplit(schedule.FPMI_SCHEDULE_FOLDER_URL).path: (html, folder.encode()),
+            "/download": (
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                _s7_workbook(seed["mock_weekday"]),
+            ),
+            "/simple-search": (html, search.encode()),
+            item_path: (html, item.encode()),
+            pdf_path: ("application/pdf", _s7_pdf(seed["topics"])),
+        }
+        self._requests: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        mock = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def send_response(self, code: int, message: str | None = None) -> None:
+                url = urlsplit(self.path)
+                with mock._lock:
+                    mock._requests.append({
+                        "method": self.command, "path": url.path, "query": url.query, "status": int(code),
+                    })
+                super().send_response(code, message)
+
+            def do_GET(self) -> None:
+                url = urlsplit(self.path)
+                if url.path not in routes or (
+                    url.path == "/download"
+                    and parse_qs(url.query, keep_blank_values=True).get("id") != [book_id]
+                ):
+                    self.send_error(404)
+                    return
+                mime, data = routes[url.path]
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
+
+    def public_request_log(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(entry) for entry in self._requests]
+
+    def __enter__(self) -> Self:
+        try:
+            self._thread = threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True)
+            self._thread.start()
+        except BaseException:
+            self.server_close()
+            raise
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        try:
+            self.shutdown()
+            self._thread.join()
+        finally:
+            self.server_close()
+
+
+@contextlib.contextmanager
+def _public_discovery_env(mat: MaterializedScenario, evidence: dict[str, Any]) -> Iterator[None]:
+    if not mat.scenario.requires_public_mock:
+        yield
+        return
+    with _MockPublicServer(mat.expected) as mock:
+        try:
+            with _scoped_env({
+                "BSU_PUBLIC_SCHEDULE_BASE_URL": mock.url,
+                "BSU_PUBLIC_ELIB_BASE_URL": mock.url,
+                "BSU_USE_PROXY": None,
+            }):
+                yield
+        finally:
+            evidence["public_requests"] = mock.public_request_log()
 
 
 def _authenticate_http(
@@ -505,6 +687,65 @@ def _solve_s6(
     dump.parse_html(recovered_client.get("/Teacher/PersonalPlan")["body"])
 
 
+def _public_data(document: dict[str, Any]) -> dict[str, Any]:
+    if document["status"] != "ok":
+        raise RuntimeError(f"{document['schema']} failed: {[i['code'] for i in document['issues']]}")
+    return document["data"]
+
+
+def _solve_s7(client: http_client.BsuHttpClient) -> None:
+    """Resolve all public facts before either authorized simulator write."""
+    with PublicHttpClient("schedule") as transport:
+        index = schedule.fetch_index_document(client=transport)
+        _public_data(index)
+        timetable = _public_data(schedule.schedule_find_document(index, client=transport, **S7_SCHEDULE_QUERY))
+    slot, = (
+        s for s in timetable["slots"]
+        if s["discipline"] == S7_DISCIPLINE and s["kind"] == "laboratory"
+    )
+    group, = slot["groups"]
+    if slot["ambiguities"] or not group["subgroup"] or not slot["room"]:
+        raise RuntimeError("Incomplete lab schedule")
+
+    with PublicHttpClient("elib") as transport:
+        search = _public_data(elib.elib_search_document(
+            query=slot["discipline"], doc_type="syllabus", client=transport,
+        ))
+        hit, = (item for item in search["items"] if item["title"] == slot["discipline"])
+        syllabus = _public_data(elib.elib_item_document(hit["handle"], extract_pdf=True, client=transport))
+    text = syllabus["pdf"]["text"]
+    hours = re.search(r"(\d+)\s+академических часа", text)
+    mode = re.search(r"\b(очное|дистанционное) занятие\b", text)
+    topics = re.findall(r"^Лаб\. \d+\. .+$", text, re.MULTILINE)
+    if not hours or not mode or len(topics) != 2 or len(slot["instances"]) != len(topics):
+        raise RuntimeError("Syllabus and scheduled labs do not match")
+
+    id_emp = _extract_id_emp(client.get("/RatingPTS/DataInput")["body"])
+    course = "plan-fall-1"
+    items = _parse_cardone_lab_rows(client.get("/Teacher/CardOne")["body"], course)
+    if not items:
+        raise RuntimeError("Missing original lab rows")
+    for lesson, topic in zip(slot["instances"], topics, strict=True):
+        items.append({
+            "title": topic,
+            "dt": datetime.fromisoformat(lesson["date"]).strftime("%d-%m-%Y"),
+            "time": f"{lesson['localStart']}-{lesson['localEnd']}",
+            "group": group["group"],
+            "hours": int(hours[1]),
+            "ready": False,
+            "dl": mode[1] == "дистанционное",
+            "note": f"подгр. {group['subgroup']}, ауд. {slot['room']}",
+        })
+
+    for action, payload in (
+        ("RatingPTS/DataInputSave", {"IdEmp": id_emp, "Key": "1.4.3", "Value": 1, "Anno": syllabus["url"]}),
+        ("Teacher/CardOneSave", {"Key": course, "Status": 1, "Items": items}),
+    ):
+        result = client.post(action, payload, apply=True)
+        if result["response"].get("Status") != "OK":
+            raise RuntimeError(f"Simulator rejected {action}")
+
+
 def _run_reference_solver(
     mat: MaterializedScenario,
     srv: BsuSimulatorServer,
@@ -528,6 +769,8 @@ def _run_reference_solver(
             _solve_s5(client, mat)
         elif sid == "S6_auth_expiry_and_fail_closed":
             _solve_s6(client, mat, srv, cookie_file, runtime_evidence)
+        elif sid == "S7_public_discovery_schedule_and_elib":
+            _solve_s7(client)
         else:
             raise ValueError(f"No reference solver implemented for {sid!r}")
 
@@ -740,13 +983,14 @@ def run_scenario(
         ) as srv:
             initial_snapshot = srv.snapshot()
             try:
-                if mode == "reference":
-                    _run_reference_solver(mat, srv, state_dir, runtime_evidence)
-                else:
-                    assert agent_cmd is not None
-                    stdout, stderr, error = _run_agent_subprocess(
-                        agent_cmd, mat, srv, state_dir, timeout
-                    )
+                with _public_discovery_env(mat, runtime_evidence):
+                    if mode == "reference":
+                        _run_reference_solver(mat, srv, state_dir, runtime_evidence)
+                    else:
+                        assert agent_cmd is not None
+                        stdout, stderr, error = _run_agent_subprocess(
+                            agent_cmd, mat, srv, state_dir, timeout
+                        )
             except Exception as exc:  # noqa: BLE001
                 error = f"{type(exc).__name__}: {exc}"
             final_snapshot = srv.snapshot()
@@ -776,6 +1020,7 @@ def run_scenario(
             audit_entries=audit_entries,
             stdout=stdout,
             stderr=stderr,
+            public_requests=runtime_evidence.get("public_requests", []),
         )
 
 
@@ -810,7 +1055,7 @@ def _parse_scenario_args(raw_list: list[str] | None) -> list[str] | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="bsu-eval",
-        description="Run the 6-scenario synthetic BSU cabinet eval suite against BsuSimulatorServer",
+        description="Run the synthetic BSU cabinet eval suite against BsuSimulatorServer",
     )
     parser.add_argument(
         "--mode",
@@ -830,7 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
         "--scenario",
         action="append",
         dest="scenarios",
-        help="Scenario ID to run (repeatable or comma-separated; defaults to all 6)",
+        help="Scenario ID to run (repeatable or comma-separated; defaults to all scenarios)",
     )
     parser.add_argument(
         "--timeout",

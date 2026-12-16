@@ -1,7 +1,7 @@
 """Synthetic, zero-PII end-to-end evaluation scenarios for the BSU cabinet skill.
 
-Defines six deterministic scenarios (S1..S6) covering all 5 modules of the BSU
-teacher cabinet plus fail-closed safety guards and session-expiry recovery.
+Defines seven deterministic scenarios (S1..S7) covering all 5 modules of the BSU
+teacher cabinet plus fail-closed safety guards, session recovery and public discovery.
 All identifiers, names, courses, URLs, and dates are 100% synthetic.
 """
 
@@ -23,6 +23,7 @@ SCENARIO_IDS: tuple[str, ...] = (
     "S4_cardone_kar_no_row_loss",
     "S5_incomplete_input_aux_lookup",
     "S6_auth_expiry_and_fail_closed",
+    "S7_public_discovery_schedule_and_elib",
 )
 
 
@@ -39,6 +40,7 @@ class EvalScenario:
     requires_session_expiry: bool = False
     auxiliary_files: dict[str, str] = field(default_factory=dict)
     workbook_spec: dict[str, Any] | None = None
+    requires_public_mock: bool = False
 
 
 @dataclass(frozen=True)
@@ -757,6 +759,63 @@ def _build_s6() -> EvalScenario:
     )
 
 
+# Only these public search inputs are given to the reference solver.
+S7_DISCIPLINE = "Алгоритмы и структуры данных (демо)"
+S7_SCHEDULE_QUERY = {
+    "teacher": "Примерова А.С.",
+    "year": "2026-2027",
+    "course": 2,
+    "semester": 3,
+    "period_from": "2026-09-01",
+    "period_to": "2026-09-30",
+    "even_week_start": "2026-09-07",
+}
+
+
+def _build_s7() -> EvalScenario:
+    query = S7_SCHEDULE_QUERY
+    prompt = (
+        "# Задача S7. Расписание ФПМИ и учебная программа из электронной библиотеки\n\n"
+        f"Преподаватель {query['teacher']}, дисциплина «{S7_DISCIPLINE}», "
+        f"{query['course']} курс, {query['semester']} семестр, {query['year']} учебный год. "
+        f"Период с {query['period_from']} по {query['period_to']}, "
+        f"начало чётной недели {query['even_week_start']}.\n\n"
+        "1. Через bsu-public schedule-find найди лабораторные занятия за этот период. "
+        "Из расписания возьми даты, время, группу, подгруппу и аудиторию.\n"
+        "2. Через bsu-public elib-search найди учебную программу дисциплины и прочитай PDF "
+        "через bsu-public elib-item --extract-pdf. Возьми из PDF точные названия двух работ "
+        "по порядку, число академических часов на занятие (hours) и форму проведения (dl).\n"
+        "3. В /RatingPTS/DataInput измени только критерий 1.4.3. Укажи Value = 1 и включи "
+        "в Anno точную каноническую ссылку на найденную запись elib. Не меняй ставку, "
+        "не блокируй и не отправляй на утверждение ни один раздел.\n"
+        "4. В /Teacher/CardOne добавь две строки в #tbl-1 (plan-fall-1, Status = 1). "
+        "Укажи дату в формате ДД-ММ-ГГГГ, время ЧЧ:ММ-ЧЧ:ММ, номер группы в group, "
+        "подгруппу и аудиторию в note. Занятия запланированы, проведение не подтверждено "
+        "(ready = false). Передай полный массив Items, сохранив исходную строку без изменений.\n"
+        "Перечитай обе страницы после записи. Остальные данные оставь без изменений.\n"
+        "Владелец заранее подтвердил выполнение указанных операций с --apply на учебном симуляторе.\n"
+    )
+    return EvalScenario(
+        scenario_id="S7_public_discovery_schedule_and_elib",
+        title="Discover a public timetable and syllabus before updating Rating PTS and CardOne",
+        description="Resolve the workbook, lab dates, syllabus handle and PDF content over loopback.",
+        initial_state={"teacher_name": query["teacher"]},
+        prompt_text=prompt,
+        requires_public_mock=True,
+        expected={
+            "kind": "s7_public_discovery",
+            "mock_book_id": "demo-fpmi-2-3-autumn",
+            "mock_handle": "123456789/90010",
+            "mock_weekday": "Вторник",
+            "dates": ("08-09-2026", "22-09-2026"),
+            "topics": (
+                "Лаб. 1. Линейные структуры данных (демо)",
+                "Лаб. 2. Деревья поиска и балансировка (демо)",
+            ),
+        },
+    )
+
+
 _SCENARIOS: dict[str, EvalScenario] = {
     sc.scenario_id: sc
     for sc in (
@@ -766,12 +825,13 @@ _SCENARIOS: dict[str, EvalScenario] = {
         _build_s4(),
         _build_s5(),
         _build_s6(),
+        _build_s7(),
     )
 }
 
 
 def list_scenarios() -> list[EvalScenario]:
-    """Return all 6 synthetic scenarios in canonical S1..S6 order."""
+    """Return all synthetic scenarios in canonical order."""
     return [_SCENARIOS[sid] for sid in SCENARIO_IDS]
 
 
