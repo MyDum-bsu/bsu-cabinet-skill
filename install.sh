@@ -86,10 +86,11 @@ check_destinations() {
 }
 
 publish_link() {
-    local target=$1 dest=$2
+    local target=$1 dest=$2 existing
     check_destination "$dest"
     if [[ -L "$dest" ]]; then
-        if [[ $(readlink "$dest") == "$target" ]]; then
+        existing=$(readlink "$dest")
+        if [[ $existing == "$target" ]]; then
             return 0
         fi
         unlink "$dest"
