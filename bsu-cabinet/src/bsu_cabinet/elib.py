@@ -28,6 +28,7 @@ from .public_sources import COMMUNITIES, ELIB
 from .schema import envelope, issue, status_from_issues
 
 _HANDLE = re.compile(r"123456789/[0-9]+")
+_LIST_TABLES = {"collection list": "collection_list", "community list": "community_list"}
 _SORT = {"relevance": "score", "date": "dc.date.issued_dt", "title": "dc.title_sort"}
 _TOTAL = re.compile(
     r"(?:Результаты|Showing items)\s*\d+\s*[-–—]\s*\d+\s*(?:из|of)\s*(\d{1,15})", re.IGNORECASE
@@ -51,8 +52,17 @@ def _unique(values):
     return list(dict.fromkeys(v for v in values if v))
 
 
+def _first_handle_link(cells):
+    for cell in cells:
+        for href, title in cell["links"]:
+            handle = href.partition("?")[0].removeprefix("/handle/")
+            if href.startswith("/handle/") and _HANDLE.fullmatch(handle) and title:
+                return {"handle": handle, "url": f"{ELIB}/handle/{handle}", "title": title}
+    return None
+
+
 class _Page(HTMLParser):
-    """Read only visible text, metadata, bitstreams and the two DSpace table layouts."""
+    """Read visible text, metadata, bitstreams and DSpace search results."""
 
     def __init__(self, blob):
         super().__init__(convert_charrefs=True)
@@ -60,6 +70,9 @@ class _Page(HTMLParser):
         self.fields = defaultdict(list)
         self.streams = {}
         self.items = []
+        self.collections = []
+        self.communities = []
+        self._seen_listings = set()
         self.visible = []
         self._tables = []
         self._row = []
@@ -96,7 +109,10 @@ class _Page(HTMLParser):
                 if a.get("scheme", "").lower() == "dcterms.bibliographiccitation":
                     self.meta["dcterms.bibliographiccitation"].append(value)
         elif tag == "table":
-            self._tables.append("itemDisplayTable" in a.get("class", "").split())
+            if "itemDisplayTable" in a.get("class", "").split():
+                self._tables.append("item_display")
+            else:
+                self._tables.append(_LIST_TABLES.get(a.get("title", "").strip().casefold()))
         elif tag == "tr":
             self._row = []
         elif tag in ("td", "th"):
@@ -135,30 +151,34 @@ class _Page(HTMLParser):
         for cell in self._row:
             cell["text"] = _clean(" ".join(cell["text"]))
             cell["links"] = [(href, _clean(" ".join(parts))) for href, parts in cell["links"]]
-        if self._tables and self._tables[-1] and len(self._row) >= 2:
-            label, value = self._row[:2]
-            key = label["text"].lower().strip(" :")
-            links = [title for _, title in value["links"] if title]
-            self.fields[key].extend(links or [value["text"]])
+        table = self._tables[-1] if self._tables else None
+        if table == "item_display":
+            if len(self._row) >= 2:
+                label, value = self._row[:2]
+                key = label["text"].lower().strip(" :")
+                links = [title for _, title in value["links"] if title]
+                self.fields[key].extend(links or [value["text"]])
+            return
+        if table in ("collection_list", "community_list"):
+            hit = _first_handle_link(self._row)
+            if hit and (table, hit["handle"]) not in self._seen_listings:
+                self._seen_listings.add((table, hit["handle"]))
+                results = self.collections if table == "collection_list" else self.communities
+                results.append(hit)
+            return
         cells = {c["headers"]: c for c in self._row}
         if "t3" not in cells:
             return
-        for href, title in cells["t3"]["links"]:
-            handle = href.partition("?")[0].removeprefix("/handle/")
-            if not href.startswith("/handle/") or not _HANDLE.fullmatch(handle) or not title:
-                continue
+        if item := _first_handle_link([cells["t3"]]):
             authors = cells.get("t4", {})
             names = [name for _, name in authors.get("links", [])]
             self.items.append(
                 {
-                    "handle": handle,
-                    "url": f"{ELIB}/handle/{handle}",
-                    "title": title,
+                    **item,
                     "issued": cells.get("t2", {}).get("text") or None,
                     "authors": _unique(names or [s.strip() for s in authors.get("text", "").split(";")]),
                 }
             )
-            break
 
     def metadata(self):
         def many(keys, *labels):
@@ -251,7 +271,7 @@ def elib_search_document(
     client=None,
 ):
     query, author, doc_type = ((s or "").strip() for s in (query, author, doc_type))
-    data = {"items": [], "totalResults": None, "url": None}
+    data = {"items": [], "collections": [], "communities": [], "totalResults": None, "url": None}
     if not (query or author or doc_type):
         return _result(_SEARCH, data, "query-empty")
     if year is not None and not re.fullmatch(r"[0-9]{4}", str(year)):
@@ -282,8 +302,13 @@ def elib_search_document(
     text = _clean(" ".join(page.visible))
     match = _TOTAL.search(text)
     total = int(match[1]) if match else None
-    data.update(items=page.items[:limit], totalResults=total)
-    if not page.items:
+    data.update(
+        items=page.items[:limit],
+        collections=page.collections[:limit],
+        communities=page.communities[:limit],
+        totalResults=total,
+    )
+    if not (page.items or page.collections or page.communities):
         if not _EMPTY.search(text) or total not in (None, 0):
             return _result(_SEARCH, data, "markup-unrecognized")
         data["totalResults"] = 0

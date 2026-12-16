@@ -121,6 +121,7 @@ def test_discovery_url_and_items(tmp_path, monkeypatch, capsys, alias, number):
             "date",
         )
     assert d["totalResults"] == 42
+    assert d["collections"] == d["communities"] == []
     assert d["items"] == [
         {
             "handle": HANDLE,
@@ -152,6 +153,70 @@ def test_discovery_url_and_items(tmp_path, monkeypatch, capsys, alias, number):
         assert params[f"filter_value_{i}"] == [value]
 
 
+def _listing(number, title):
+    handle = f"123456789/{number}"
+    return {"handle": handle, "url": f"{CANONICAL}/handle/{handle}", "title": title}
+
+
+def test_search_collection_only_page(tmp_path, monkeypatch, capsys):
+    page = """
+    <p>Результаты 1-5 из 974.</p>
+    <table align="center" class="table" title="Collection List">
+      <tr><th id="t4" class="oddRowOddCol">Название коллекции</th></tr>
+      <tr><td headers="t4"><a href="/handle/123456789/296066">Программирование</a></td></tr>
+      <tr><td headers="t4"><a href="/handle/123456789/42?mode=full">Теория <span>чисел</span></a></td></tr>
+      <tr><td headers="t4"><a href="/handle/123456789/296066?x=1">Duplicate</a></td></tr>
+      <tr><td headers="t4"><a href="/handle/123456789/3">Алгоритмы</a></td></tr>
+      <tr><td headers="t4"><a href="/handle/123456789/7">Геометрия</a></td></tr>
+    </table>"""
+    with public_server(monkeypatch, tmp_path, {"/simple-search": (200, page)}):
+        data = _cli(capsys, "elib-search", "--query", "программирование", "--community", "fpmi", "--limit", "5")
+    assert data["totalResults"] == 974
+    assert data["items"] == data["communities"] == []
+    assert data["collections"] == [
+        _listing(296066, "Программирование"), _listing(42, "Теория чисел"),
+        _listing(3, "Алгоритмы"), _listing(7, "Геометрия"),
+    ]
+
+
+def test_search_community_only_page(tmp_path, monkeypatch, capsys):
+    page = """
+    <table class="table" title="Community List">
+      <tr><th id="t5">Название раздела</th></tr>
+      <tr><td headers="t5"><a href="/handle/123456789/336328">Математика</a></td></tr>
+    </table>"""
+    with public_server(monkeypatch, tmp_path, {"/simple-search": (200, page)}):
+        data = _cli(capsys, "elib-search", "--query", "математика")
+    assert data["totalResults"] is None
+    assert data["items"] == data["collections"] == []
+    assert data["communities"] == [_listing(336328, "Математика")]
+
+
+@pytest.mark.parametrize("limit", [1, 10])
+def test_search_mixed_tables_keep_first_valid_link_per_row(tmp_path, monkeypatch, capsys, limit):
+    page = """
+    <table title="COMMUNITY LIST">
+      <tr><td headers="t3"><a href="/handle/123456789/4?x=1">First</a>
+        <a href="/handle/123456789/5">Ignored</a></td></tr>
+      <tr><td headers="t5"><a href="/handle/123456789/4">Duplicate</a></td></tr>
+      <tr><td headers="t5"><a href="/handle/123456789/6">Second</a></td></tr>
+    </table>
+    <table title="collection List">
+      <tr><td><a href="/handle/bad">Bad</a><a href="/handle/123456789/7"> </a></td>
+        <td headers="t3"><a href="/handle/123456789/8">A &amp; B</a></td></tr>
+      <tr><td><a href="/handle/123456789/9">C</a></td></tr>
+    </table>
+    <table class="itemDisplayTable"><tr><td>Collections:</td>
+      <td headers="t3"><a href="/handle/123456789/10">Metadata only</a></td></tr></table>
+    """ + RESULT
+    with public_server(monkeypatch, tmp_path, {"/simple-search": (200, page)}):
+        data = _cli(capsys, "elib-search", "--query", "demo", "--limit", str(limit))
+    assert data["totalResults"] == 42
+    assert data["communities"] == [_listing(4, "First"), _listing(6, "Second")][:limit]
+    assert data["collections"] == [_listing(8, "A & B"), _listing(9, "C")][:limit]
+    assert data["items"] == [dict(_listing(90010, "Demo & test"), issued="2024", authors=["Synthetic"])]
+
+
 @pytest.mark.parametrize(
     "args,expected",
     [
@@ -163,7 +228,8 @@ def test_discovery_url_and_items(tmp_path, monkeypatch, capsys, alias, number):
     ],
 )
 def test_search_invalid(capsys, args, expected):
-    _cli(capsys, "elib-search", *args, code=2, issue=expected)
+    data = _cli(capsys, "elib-search", *args, code=2, issue=expected)
+    assert data["items"] == data["collections"] == data["communities"] == []
 
 
 @pytest.mark.parametrize(
@@ -176,6 +242,11 @@ def test_search_invalid(capsys, args, expected):
         ("<div>Showing items 1-2 of 8</div>No results found", False),
         (f'<article><a href="{ITEM}">Demo</a></article>', False),
         ("<script>var hidden='No results found';</script>", False),
+        ('<table title="Collection List"><tr><th>Название коллекции</th></tr></table>', False),
+        ('<table title="Collection List"><tr><td><a href="/handle/bad">Bad</a></td></tr></table>', False),
+        (f'<table title="Community List"><tr><td><a href="{ITEM}"> </a></td></tr></table>', False),
+        (f'<table title="Community List"><tr><td><a href="https://other.invalid{ITEM}">X</a></td></tr></table>', False),
+        (f'<table title="Other Collection List"><tr><td><a href="{ITEM}">X</a></td></tr></table>', False),
     ],
 )
 def test_empty_requires_affirmative_banner(tmp_path, monkeypatch, capsys, page, ok):
@@ -188,7 +259,7 @@ def test_empty_requires_affirmative_banner(tmp_path, monkeypatch, capsys, page, 
             code=0 if ok else 2,
             issue=None if ok else "markup-unrecognized",
         )
-    assert data["items"] == []
+    assert data["items"] == data["collections"] == data["communities"] == []
     if ok:
         assert data["totalResults"] == 0
     params = parse_qs(urlsplit(seen[0][0]).query, keep_blank_values=True)
