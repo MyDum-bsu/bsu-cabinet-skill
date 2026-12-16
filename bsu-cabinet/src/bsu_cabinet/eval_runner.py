@@ -185,10 +185,10 @@ def _parse_cardone_lab_rows(card_html: str, course_key: str) -> list[dict[str, A
 
 
 def _extract_id_emp(rating_html: str) -> str:
-    match = re.search(r'<table[^>]+class="[^"]*table-pts[^"]*"[^>]+a="([^"]+)"', rating_html)
-    if not match:
+    rating = dump.parse_html(rating_html)["rating"]
+    if not rating or not rating["id_emp"]:
         raise RuntimeError("Could not locate IdEmp attribute on /RatingPTS/DataInput")
-    return match.group(1)
+    return rating["id_emp"]
 
 
 def _solve_s1(client: http_client.BsuHttpClient, mat: MaterializedScenario) -> None:

@@ -6,9 +6,133 @@ import argparse
 import json
 import re
 import sys
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+
+_VOID_TAGS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+}
+_TOTAL_CLASS = re.compile(r"for-sum-(?:all|\d+)")
+
+
+@dataclass
+class _RatingEvent:
+    status: str | None = None
+    submit: dict[str, str] | None = None
+    text: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _RatingScope:
+    """Context inherited by descendants of a rating control or summary field."""
+
+    tag: str
+    event: _RatingEvent | None = None
+    in_list: bool = False
+    text: list[str] | None = None
+
+
+class _Rating:
+    """Join criteria, status controls and totals by section, regardless of DOM order."""
+
+    def __init__(self) -> None:
+        self.id_emp: str | None = None
+        self.rate: list[str] | None = None
+        self.rate_status: str | None = None
+        self.totals: dict[str, list[str]] = {}
+        self.items: dict[str, list[dict[str, Any]]] = {}
+        self.events: dict[str, _RatingEvent] = {}
+        self._scopes: list[_RatingScope] = []
+
+    def start(self, tag: str, attrs: dict[str, str], classes: list[str]) -> None:
+        if attrs.get("id") == "RateUchYear":
+            self.rate = []
+            self.rate_status = attrs.get("status")
+            if tag in _VOID_TAGS:
+                self.rate.append(attrs.get("value", ""))
+                return
+            scope = _RatingScope(tag, text=self.rate)
+        elif tag in _VOID_TAGS:
+            return
+        elif "pts-event" in classes and "b" in attrs:
+            event = _RatingEvent(status=attrs.get("status"))
+            self.events[attrs["b"]] = event
+            scope = _RatingScope(tag, event=event)
+        elif total := next(filter(_TOTAL_CLASS.fullmatch, classes), None):
+            parts: list[str] = []
+            self.totals[total.removeprefix("for-sum-")] = parts
+            scope = _RatingScope(tag, text=parts)
+        elif self._scopes:
+            scope = replace(self._scopes[-1], tag=tag)
+            event = scope.event
+            if event is not None:
+                if "text" in classes:
+                    scope.text = event.text
+                # A submit button describes a target transition.
+                if (
+                    scope.in_list and tag == "span" and event.submit is None
+                    and "table" in attrs and "status" in attrs
+                ):
+                    event.submit = {k: attrs.get(k, "") for k in ("table", "status", "user")}
+                if "pts-event-list" in classes:
+                    scope.in_list = True
+        else:
+            return
+        self._scopes.append(scope)
+
+    def data(self, data: str) -> None:
+        if self._scopes and self._scopes[-1].text is not None:
+            self._scopes[-1].text.append(data)
+
+    def end(self, tag: str) -> None:
+        if self._scopes and self._scopes[-1].tag == tag:
+            self._scopes.pop()
+
+    def add_row(self, b: str, cells: list[dict[str, Any]], i: int, title: str) -> None:
+        if i >= len(cells):
+            return  # Incomplete value cell.
+        # DataInputBase.js reads points and annotation relative to the value cell.
+        # The simulator also renders unit and price columns before that cell.
+        cell = cells[i]
+        self.items[b].append({
+            "code": cells[0]["text"] if i else "",
+            "key": cell.get("key", ""),
+            "title": title or (cells[1]["text"] if i >= 2 else ""),
+            "unit": cell.get("unit", ""),
+            "price": cell.get("price", ""),
+            "special": cell.get("special", ""),
+            "editable": "pp-edit" in cell["class"].split(),
+            "value": cell["text"],
+            "points": cells[i + 1]["text"] if i + 1 < len(cells) else "",
+            "anno": cells[i + 2]["text"] if i + 2 < len(cells) else "",
+        })
+
+    def summary(self) -> dict[str, Any] | None:
+        if not self.items and self.rate is None:
+            return None
+        sections = []
+        for b, items in self.items.items():
+            event = self.events.get(b, _RatingEvent())
+            sections.append({
+                "b": b,
+                "locked": event.submit is None and not any(item["editable"] for item in items),
+                "section_status": event.status,
+                "status_text": " ".join("".join(event.text).split()),
+                "submit": event.submit,
+                "items": items,
+            })
+        totals = {b: "".join(parts).strip() for b, parts in self.totals.items()}
+        return {
+            "id_emp": self.id_emp,
+            "rate_uch_year": "".join(self.rate).strip() if self.rate is not None else None,
+            "rate_status": self.rate_status,
+            "grand_total": totals.pop("all", None),
+            "section_totals": totals,
+            "sections": sections,
+        }
 
 
 class _TableParser(HTMLParser):
@@ -20,6 +144,9 @@ class _TableParser(HTMLParser):
         self.selects: dict[str, list[dict[str, Any]]] = {}
         self.tree: list[dict[str, str]] = []
         self.links: list[dict[str, str]] = []
+        self.rating = _Rating()
+        self._rating_b: str | None = None
+        self._rating_value: tuple[int, str] | None = None
         self._tbl: dict[str, Any] | None = None
         self._row: dict[str, Any] | None = None
         self._cell: dict[str, Any] | None = None
@@ -36,11 +163,13 @@ class _TableParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs_list: list[tuple[str, str | None]]) -> None:
         attrs = {k: (v or "") for k, v in attrs_list}
         cls = attrs.get("class", "")
+        classes = cls.split()
+        self.rating.start(tag, attrs, classes)
         if tag == "a" and attrs.get("href"):
             self._link = {"href": attrs["href"], "class": cls}
             self._link_parts = []
         if tag == "div":
-            if "main-tree" in cls.split():
+            if "main-tree" in classes:
                 self._in_tree = 1
             elif self._in_tree > 0:
                 self._in_tree += 1
@@ -56,7 +185,13 @@ class _TableParser(HTMLParser):
             self._opt_parts = []
         elif tag == "table" and self._tbl is None:
             self._tbl = {"id": attrs.get("id", ""), "class": cls, "headers": [], "rows": []}
+            self._tbl.update({k: attrs[k] for k in ("a", "b") if k in attrs})
+            if "table-pts" in classes:
+                self.rating.id_emp = self.rating.id_emp or attrs.get("a")
+                self._rating_b = attrs.get("b", "")
+                self.rating.items.setdefault(self._rating_b, [])
         elif tag == "tr" and self._tbl is not None:
+            self._rating_value = None
             self._row = {
                 "key": attrs.get("key", ""),
                 "vl": attrs.get("vl", ""),
@@ -65,9 +200,13 @@ class _TableParser(HTMLParser):
             }
         elif tag in ("td", "th") and self._row is not None:
             self._cell = {"tag": tag, "class": cls, "vl": attrs.get("vl", ""), "checked": None}
+            self._cell.update({k: attrs[k] for k in ("key", "unit", "price", "special") if k in attrs})
+            if self._rating_b is not None and (
+                "pp-edit" in classes or "pp-no-edit" in classes or ("key" in attrs and self._rating_value is None)
+            ):
+                self._rating_value = (len(self._row["cells"]), attrs.get("tt", ""))
             self._cell_parts = []
         elif self._cell is not None:
-            classes = cls.split()
             if "checkbox-on" in classes:
                 self._cell["checked"] = True
             elif "checkbox-off" in classes and self._cell["checked"] is None:
@@ -79,6 +218,7 @@ class _TableParser(HTMLParser):
                     self._cell_parts.append(attrs["value"])
 
     def handle_data(self, data: str) -> None:
+        self.rating.data(data)
         if self._cell is not None:
             self._cell_parts.append(data)
         if self._opt is not None:
@@ -89,6 +229,7 @@ class _TableParser(HTMLParser):
             self._link_parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
+        self.rating.end(tag)
         if tag == "a" and self._link is not None:
             text = " ".join("".join(self._link_parts).split())
             if text or self._link["href"].startswith("/"):
@@ -116,10 +257,13 @@ class _TableParser(HTMLParser):
                 self._tbl["headers"] = [c["text"] for c in cells]
             elif cells:
                 self._tbl["rows"].append(self._row)
+                if self._rating_b is not None and self._rating_value is not None:
+                    self.rating.add_row(self._rating_b, cells, *self._rating_value)
             self._row = None
         elif tag == "table" and self._tbl is not None:
             self.tables.append(self._tbl)
             self._tbl = None
+            self._rating_b = None
 
 
 def parse_html(html: str) -> dict[str, Any]:
@@ -136,6 +280,7 @@ def parse_html(html: str) -> dict[str, Any]:
         "tree": parser.tree,
         "tables": parser.tables,
         "links": parser.links,
+        "rating": parser.rating.summary(),
     }
 
 
