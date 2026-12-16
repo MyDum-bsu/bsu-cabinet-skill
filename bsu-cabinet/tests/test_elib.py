@@ -1,0 +1,386 @@
+"""Real HTTP and generated PDF fixtures for the public DSpace client."""
+
+import hashlib
+import io
+import json
+import shutil
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from fixtures import public_server
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from bsu_cabinet import elib
+from bsu_cabinet.public_cli import main
+
+HANDLE = "123456789/90010"
+ITEM = f"/handle/{HANDLE}"
+PDF = f"/bitstream/{HANDLE}/1/demo%20file.pdf"
+CANONICAL = "https://elib.bsu.by"
+META = """
+<meta name="DC.title" content="Demo &amp; test">
+<meta name="DC.creator" content="Synthetic">
+<meta name="citation_author" content="Synthetic">
+<meta name="DCTERMS.issued" content="2024-12-23">
+<meta name="DC.type" content="syllabus">
+<meta name="DC.subject" content="math">
+<meta name="DC.subject" content="science">
+<meta name="DCTERMS.abstract" content="One&#xD;&#xA;Two">
+<meta name="DC.rights" content="open">
+<table class="table itemDisplayTable">
+<tr><td>Издатель:&nbsp;</td><td>Demo Publisher</td></tr>
+<tr><td>Citation:</td><td>Demo citation</td></tr>
+<tr><td>Располагается в коллекциях:</td><td><a href="/handle/123456789/84">ФПМИ</a></td></tr>
+</table>"""
+PAGE = (
+    META
+    + f"""
+<meta name="citation_pdf_url" content="{CANONICAL}{PDF}">
+<a href="{PDF.replace("%20", " ")}">PDF</a>
+<a href="/bitstream/{HANDLE}/1/readme.txt">Text</a>"""
+)
+RESULT = f"""
+<p>Результаты 1-1 из 42</p>
+<table><tr><td headers="t2">2024</td>
+<td headers="t3"><a href="{ITEM}"><span>Demo &amp; test</span></a></td>
+<td headers="t4"><a href="#">Synthetic</a></td></tr></table>"""
+
+
+def _pdf(text="1. Demo syllabus", count=1):
+    writer = PdfWriter()
+    for _ in range(count):
+        page = writer.add_blank_page(width=610, height=800)
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        stream = DecodedStreamObject()
+        if text is None:
+            stream.set_data(b"q 10 0 0 10 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \xff EI Q")
+        else:
+            stream.set_data(f"BT /F1 12 Tf 20 700 Td ({text}) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _cli(capsys, *args, code=0, issue=None):
+    assert main(list(args)) == code
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["schema"] == ("bsu.elib.item/1" if args[0] == "elib-item" else "bsu.elib.search/1")
+    assert doc["status"] == {0: "ok", 2: "blocked", 3: "partial"}[code]
+    assert [i["code"] for i in doc["issues"]] == ([issue] if issue else [])
+    return doc["data"]
+
+
+@pytest.mark.parametrize(
+    "alias,number",
+    [
+        ("fpmi", "84"),
+        ("fpmi-edu", "6627"),
+        ("fpmi-pub", "6614"),
+        ("fpmi-mag", "151317"),
+        ("fpmi-practice", "326654"),
+        ("fpmi-gek", "327855"),
+        ("niippmi", "18851"),
+        ("123456789/6645", "6645"),
+        ("all", None),
+    ],
+)
+def test_discovery_url_and_items(tmp_path, monkeypatch, capsys, alias, number):
+    routes = {"/simple-search": (200, RESULT)}
+    with public_server(monkeypatch, tmp_path, routes) as (_, seen):
+        d = _cli(
+            capsys,
+            "elib-search",
+            "--community",
+            alias,
+            "--query",
+            "Демо & C++",
+            "--author",
+            "Тест",
+            "--year",
+            "2024",
+            "--type",
+            "Учебная программа",
+            "--limit",
+            "3",
+            "--start",
+            "2",
+            "--order",
+            "asc",
+            "--sort",
+            "date",
+        )
+    assert d["totalResults"] == 42
+    assert d["items"] == [
+        {
+            "handle": HANDLE,
+            "title": "Demo & test",
+            "url": CANONICAL + ITEM,
+            "issued": "2024",
+            "authors": ["Synthetic"],
+        }
+    ]
+    params = parse_qs(urlsplit(seen[0][0]).query)
+    assert params.get("location") == ([f"123456789/{number}"] if number else None)
+    assert params["query"] == ["Демо & C++"]
+    assert [params[k][0] for k in ("rpp", "start", "sort_by", "order")] == [
+        "3",
+        "2",
+        "dc.date.issued_dt",
+        "ASC",
+    ]
+    for i, (field, op, value) in enumerate(
+        [
+            ("author", "contains", "Тест"),
+            ("dateIssued", "equals", "2024"),
+            ("type", "contains", "Учебная программа"),
+        ],
+        1,
+    ):
+        assert params[f"filter_field_{i}"] == [field]
+        assert params[f"filter_type_{i}"] == [op]
+        assert params[f"filter_value_{i}"] == [value]
+
+
+@pytest.mark.parametrize(
+    "args,expected",
+    [
+        (["--year", "2024"], "query-empty"),
+        (["--query", "x", "--community", "1234/1"], "community-invalid"),
+        (["--type", "article", "--year", "23"], "year-invalid"),
+        (["--author", "Test", "--limit", "51"], "limit-invalid"),
+        (["--query", "x", "--start", "-1"], "start-invalid"),
+    ],
+)
+def test_search_invalid(capsys, args, expected):
+    _cli(capsys, "elib-search", *args, code=2, issue=expected)
+
+
+@pytest.mark.parametrize(
+    "page,ok",
+    [
+        ("<div>Поиск не дал результатов</div>", True),
+        ("Search produced no results", True),
+        ("Showing items 0-0 of 0. No results found", True),
+        ("<form>Search</form>", False),
+        ("<div>Showing items 1-2 of 8</div>No results found", False),
+        (f'<article><a href="{ITEM}">Demo</a></article>', False),
+        ("<script>var hidden='No results found';</script>", False),
+    ],
+)
+def test_empty_requires_affirmative_banner(tmp_path, monkeypatch, capsys, page, ok):
+    with public_server(monkeypatch, tmp_path, {"/simple-search": (200, page)}) as (_, seen):
+        data = _cli(
+            capsys,
+            "elib-search",
+            "--type",
+            "article",
+            code=0 if ok else 2,
+            issue=None if ok else "markup-unrecognized",
+        )
+    assert data["items"] == []
+    if ok:
+        assert data["totalResults"] == 0
+    params = parse_qs(urlsplit(seen[0][0]).query, keep_blank_values=True)
+    assert params["filter_field_1"] == ["type"] and params["query"] == [""]
+
+
+@pytest.mark.parametrize(
+    "args,error",
+    [
+        (["bad"], "handle-invalid"),
+        (["/handle/123456789/a"], "handle-invalid"),
+        ([HANDLE, "--pdf-index", "-1"], "pdf-index-invalid"),
+        ([HANDLE, "--max-pdf-chars", "999"], "pdf-limit-invalid"),
+        ([HANDLE, "--max-pdf-pages", "101"], "pdf-limit-invalid"),
+        (["https://unrelated.invalid" + ITEM], "url-not-allowed"),
+        (["file:///handle/123456789/1"], "url-not-allowed"),
+    ],
+)
+def test_invalid_item(capsys, args, error):
+    assert not any(_cli(capsys, "elib-item", *args, code=2, issue=error).values())
+
+
+@pytest.mark.parametrize(
+    "response,error",
+    [
+        ((302, "https://unrelated.invalid/"), "url-not-allowed"),
+        ((404, b""), "item-not-found"),
+        ((403, b""), "fetch-failed"),
+        ((503, b""), "fetch-failed"),
+        ((200, "<html><title>Login</title></html>"), "markup-unrecognized"),
+        ((200, "too large"), "html-too-large"),
+    ],
+)
+def test_primary_failure_no_metadata(tmp_path, monkeypatch, capsys, response, error):
+    if error == "html-too-large":
+        monkeypatch.setattr(elib, "MAX_HTML_BYTES", 8)
+    with public_server(monkeypatch, tmp_path, {ITEM: response}):
+        data = _cli(capsys, "elib-item", HANDLE, "--extract-pdf", code=2, issue=error)
+        assert all(v is None for v in data.values())
+
+
+def _metadata(data, origin):
+    assert data["handle"] == HANDLE
+    assert data["url"] == CANONICAL + ITEM and data["fetchedUrl"] == origin + ITEM
+    assert data["title"] == "Demo & test"
+    assert data["authors"] == ["Synthetic"] and data["issued"] == "2024-12-23"
+    assert data["publisher"] == "Demo Publisher" and data["types"] == ["syllabus"]
+    assert data["subjects"] == ["math", "science"] and data["rights"] == ["open"]
+    assert data["abstract"] == "One Two" and data["citation"] == "Demo citation"
+    assert data["collections"] == ["ФПМИ"]
+
+
+@pytest.mark.parametrize("target", [HANDLE, ITEM, CANONICAL + ITEM])
+def test_metadata_only(tmp_path, monkeypatch, capsys, target):
+    with public_server(monkeypatch, tmp_path, {ITEM: (200, PAGE)}) as (origin, seen):
+        data = _cli(capsys, "elib-item", target)
+        _metadata(data, origin)
+        assert data["pdf"] is None and len(seen) == 1
+        assert len(data["bitstreams"]) == 2
+        assert data["bitstreams"][0] == {"name": "demo file.pdf", "url": CANONICAL + PDF, "isPdf": True}
+        assert not data["bitstreams"][1]["isPdf"]
+
+
+def test_table_only(tmp_path, monkeypatch, capsys):
+    page = """<table class="itemDisplayTable">
+    <tr><td>Заглавие документа:</td><td>Demo</td></tr>
+    <tr><td>Авторы:</td><td>Synthetic; Example</td></tr>
+    <tr><td>Дата публикации:</td><td>2024</td></tr></table>"""
+    with public_server(monkeypatch, tmp_path, {ITEM: (200, page)}):
+        d = _cli(capsys, "elib-item", ITEM)
+        assert d["title"] == "Demo" and d["issued"] == "2024" and d["authors"] == ["Synthetic", "Example"]
+
+
+@pytest.mark.parametrize(
+    "response,error",
+    [
+        ((403, b""), "pdf-restricted"),
+        ((401, b""), "pdf-restricted"),
+        ((200, b"<html>login</html>"), "pdf-restricted"),
+        ((404, b""), "pdf-fetch-failed"),
+        ((503, b""), "pdf-fetch-failed"),
+        ((200, b"%PDF-corrupt"), "pdf-extract-failed"),
+        ((200, b"%PDF-large"), "pdf-too-large"),
+        ((302, "https://unrelated.invalid/x"), "pdf-url-not-allowed"),
+        ((200, _pdf(None)), "pdf-no-text-layer"),
+    ],
+)
+def test_pdf_partial_keeps_metadata(tmp_path, monkeypatch, capsys, response, error):
+    if error == "pdf-too-large":
+        monkeypatch.setattr(elib, "MAX_PDF_BYTES", 9)
+    with public_server(monkeypatch, tmp_path, {ITEM: (200, PAGE), PDF: response}) as (origin, seen):
+        data = _cli(capsys, "elib-item", HANDLE, "--extract-pdf", code=3, issue=error)
+        _metadata(data, origin)
+        assert seen[0][1] == seen[1][1]
+        if error == "pdf-no-text-layer":
+            assert data["pdf"]["text"] == "" and data["pdf"]["headings"] == []
+        else:
+            assert data["pdf"] is None
+
+
+@pytest.mark.parametrize(
+    "page,index,code,error",
+    [
+        (META, 0, 3, "pdf-not-found"),
+        (PAGE, 1, 2, "pdf-index-out-of-range"),
+        (
+            META + '<meta name="citation_pdf_url" content="https://unrelated.invalid/doc.pdf">',
+            0,
+            3,
+            "pdf-url-not-allowed",
+        ),
+    ],
+)
+def test_no_pdf_request(tmp_path, monkeypatch, capsys, page, index, code, error):
+    with public_server(monkeypatch, tmp_path, {ITEM: (200, page)}) as (origin, seen):
+        data = _cli(
+            capsys, "elib-item", HANDLE, "--extract-pdf", "--pdf-index", str(index), code=code, issue=error
+        )
+        _metadata(data, origin)
+        assert data["pdf"] is None and len(seen) == 1
+
+
+@pytest.mark.parametrize("long", [False, True])
+def test_real_pdf_and_truncation(tmp_path, monkeypatch, capsys, long):
+    blob = _pdf("1. " + ("x" * 1300 if long else "Demo"), count=2)
+    with public_server(monkeypatch, tmp_path, {ITEM: (200, PAGE), PDF: (200, blob)}) as (origin, _):
+        data = _cli(
+            capsys,
+            "elib-item",
+            HANDLE,
+            "--extract-pdf",
+            "--max-pdf-pages",
+            "1" if long else "2",
+            "--max-pdf-chars",
+            "1000",
+        )
+    _metadata(data, origin)
+    pdf = data["pdf"]
+    assert pdf["extractor"] == "pypdf" and pdf["pagesTotal"] == 2
+    assert pdf["pagesExtracted"] == (1 if long else 2)
+    assert pdf["truncated"] is long
+    assert pdf["text"].startswith("1. ") and pdf["headings"][0].startswith("1. ")
+    assert len(pdf["text"]) == 1000 if long else len(pdf["text"]) < 1000
+    assert pdf["url"] == CANONICAL + PDF and pdf["name"] == "demo file.pdf"
+    assert pdf["sha256"] == hashlib.sha256(blob).hexdigest() and pdf["bytes"] == len(blob)
+
+
+def test_fallback_only_when_primary_raises(monkeypatch):
+    if not shutil.which("pdftotext"):
+        pytest.skip("pdftotext not installed")
+    blob = _pdf()
+
+    def broken(*args):
+        raise ValueError
+
+    monkeypatch.setattr(elib, "PdfReader", broken)
+    pdf = elib._extract(blob, 1, 1000)
+    assert pdf["extractor"] == "pdftotext" and pdf["text"] == "1. Demo syllabus"
+    assert pdf["headings"] == ["1. Demo syllabus"]
+
+
+def test_unicode_bitstream_path_and_pdf_index(tmp_path, monkeypatch, capsys):
+    from urllib.parse import quote
+
+    path = f"/bitstream/{HANDLE}/2/тест 2.pdf"
+    routes = {ITEM: (200, PAGE + f'<a href="{path}">PDF</a>'), quote(path): (200, _pdf())}
+    with public_server(monkeypatch, tmp_path, routes) as (_, seen):
+        data = _cli(capsys, "elib-item", HANDLE, "--extract-pdf", "--pdf-index", "1")
+        assert data["pdf"]["name"] == "тест 2.pdf"
+        assert [r[0] for r in seen] == [ITEM, quote(path)]
+
+
+@pytest.mark.parametrize("pdf", [True, False])
+def test_connection_failure_exit_and_retention(tmp_path, monkeypatch, capsys, pdf):
+    original = elib.PublicHttpClient._direct
+
+    def disconnected(self, parsed, origin):
+        if not pdf or parsed.path == PDF:
+            raise TimeoutError
+        return original(self, parsed, origin)
+
+    monkeypatch.setattr(elib.PublicHttpClient, "_direct", disconnected)
+    with public_server(monkeypatch, tmp_path, {ITEM: (200, PAGE)}) as (origin, _):
+        data = _cli(
+            capsys,
+            "elib-item",
+            HANDLE,
+            "--extract-pdf",
+            code=3 if pdf else 2,
+            issue="pdf-fetch-failed" if pdf else "fetch-failed",
+        )
+        if pdf:
+            _metadata(data, origin)
+        else:
+            assert not any(data.values())
