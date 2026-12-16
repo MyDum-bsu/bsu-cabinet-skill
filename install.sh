@@ -88,7 +88,13 @@ check_destinations() {
 publish_link() {
     local target=$1 dest=$2
     check_destination "$dest"
-    ln -sfn "$target" "$dest"
+    if [[ -L "$dest" ]]; then
+        if [[ $(readlink "$dest") == "$target" ]]; then
+            return 0
+        fi
+        unlink "$dest"
+    fi
+    ln -sn "$target" "$dest"
 }
 
 check_destinations
