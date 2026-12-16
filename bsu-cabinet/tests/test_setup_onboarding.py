@@ -209,12 +209,17 @@ def installer(tmp_path):
     uv = tmp_path / "uv"
     uv.write_text("""#!/bin/bash
 set -eu
-if [[ $1 == tool && $2 == dir ]]; then echo "$HOME/tools"; exit 0; fi
+if [[ $1 == tool && $2 == dir ]]; then echo "${HOME%/}/tools/"; exit 0; fi
 [[ $1 == sync && $PWD == */bsu-cabinet ]]
 mkdir -p .venv/bin
 printf '%s\\n' '#!/bin/bash' '[[ $1 == check ]] && exit "$CHECK"' > .venv/bin/bsu-auth
 chmod +x .venv/bin/bsu-auth
 touch .venv/bin/bsu-{http,dump,public}
+case "${SYNC_CONFLICT:-}" in
+    file) printf keep > "$HOME/.local/bin/bsu-public" ;;
+    dir) mkdir "$HOME/.claude/skills/bsu-cabinet" ;;
+    uv) ln -s "$HOME/tools/custom/bin/bsu-public" "$HOME/.local/bin/bsu-public" ;;
+esac
 """, encoding="utf-8")
     uv.chmod(0o755)
     env = dict(os.environ, HOME=str(home), PATH=f"{tmp_path}:/usr/bin:/bin", CHECK="1")
@@ -268,11 +273,55 @@ def test_installer(tmp_path, installer):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="install.sh requires POSIX bash and symlinks")
+@pytest.mark.parametrize("kind", ["file", "dir", "uv"])
+def test_installer_rechecks_conflicts_after_sync(installer, kind):
+    script, home, _, env = installer
+    env["SYNC_CONFLICT"] = kind
+    result = subprocess.run([script], check=False, env=env, capture_output=True, text=True)
+    dest = home / (".claude/skills/bsu-cabinet" if kind == "dir" else ".local/bin/bsu-public")
+    assert result.returncode == 1 and str(dest) in result.stderr
+    assert (script.parent / "bsu-cabinet/.venv/bin/bsu-auth").exists()
+    assert not os.path.lexists(home / ".local/bin/bsu-auth")  # No partial publication.
+    if kind == "dir":
+        assert not dest.is_symlink() and list(dest.iterdir()) == []
+    elif kind == "file":
+        assert not dest.is_symlink() and dest.read_text(encoding="utf-8") == "keep"
+    else:
+        assert os.readlink(dest) == str(home / "tools/custom/bin/bsu-public")
+        assert "uv tool uninstall mo-bsu-cabinet" in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="install.sh requires POSIX bash and symlinks")
+def test_installer_rechecks_each_link_during_publication(installer):
+    script, home, _, env = installer
+    # Insert a competing tool link after the batch check and first publication.
+    wrapper = script.parent / "ln"
+    wrapper.write_text("""#!/bin/bash
+set -eu
+/bin/ln "$@"
+if [[ $3 == "$HOME/.local/bin/bsu-auth" ]]; then
+    /bin/ln -s "$HOME/tools/custom/bin/bsu-http" "$HOME/.local/bin/bsu-http"
+fi
+""", encoding="utf-8")
+    wrapper.chmod(0o755)
+    result = subprocess.run([script], check=False, env=env, capture_output=True, text=True)
+    dest = home / ".local/bin/bsu-http"
+    assert result.returncode == 1 and str(dest) in result.stderr
+    assert "uv tool uninstall mo-bsu-cabinet" in result.stderr
+    assert os.readlink(dest) == str(home / "tools/custom/bin/bsu-http")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="install.sh requires POSIX bash and symlinks")
 @pytest.mark.parametrize("alias", ["../.agents/skills", "../.agents/./skills", "absolute"])
-def test_installer_forward_alias(installer, alias):
+@pytest.mark.parametrize("trailing_slash", [False, True])
+def test_installer_forward_alias(installer, alias, trailing_slash):
     script, home, source, env = installer
+    if trailing_slash:
+        env["HOME"] += "/"
     (home / ".claude").mkdir()
     skills = home / ".agents/skills"
+    if alias == "absolute":
+        skills.parent.mkdir()  # Only the last component is missing.
     parent = home / ".claude/skills"
     parent.symlink_to(skills if alias == "absolute" else alias)
     assert not skills.exists()
@@ -292,6 +341,8 @@ def test_installer_forward_alias(installer, alias):
     (".local/bin/bsu-public", "dir"),
     (".claude", "file"),
     (".claude/skills", "dangling"),
+    (".claude/skills", "dotfiles"),
+    (".claude/skills", "missing-intermediate"),
     (".agents/skills", "dangling"),
     (".local/bin/bsu-public", "uv"),
     (".local/bin/bsu-eval", "uv"),
@@ -301,11 +352,21 @@ def test_installer_forward_alias(installer, alias):
 def test_installer_preflight_no_mutation(installer, location, kind):
     script, home, _, env = installer
     dest = home / location
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    legacy = home / ".local/bin/bsu-browser"
-    legacy.parent.mkdir(parents=True, exist_ok=True)
-    legacy.symlink_to("legacy")
-    if kind == "dir":
+    if kind == "dotfiles":
+        other = home / "dotfiles/.claude"
+        other.mkdir(parents=True)
+        dest.parent.symlink_to(other, target_is_directory=True)
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    if kind not in ("dotfiles", "missing-intermediate"):
+        legacy = home / ".local/bin/bsu-browser"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.symlink_to("legacy")
+    if kind == "dotfiles":
+        dest.symlink_to("../.agents/skills")
+    elif kind == "missing-intermediate":
+        dest.symlink_to("../missing/../.agents/skills")
+    elif kind == "dir":
         dest.mkdir()
     elif kind == "file":
         dest.write_text("keep", encoding="utf-8")
@@ -346,6 +407,50 @@ def test_skill_mirrors(filename):
     assert all(p.is_file() and not p.is_symlink() for p in SKILL.iterdir())
 
 
+def _markdown_link_targets(text):
+    """Read inline destinations after balanced labels, including nested brackets."""
+    depth = 0
+    for token in re.finditer(r"\\.|[\[\]]", text):
+        if token[0] == "[":
+            depth += 1
+        elif token[0] == "]" and depth:
+            depth -= 1
+            if not text.startswith("(", token.end()):
+                continue
+            tail = text[token.end() + 1:].lstrip()
+            if tail.startswith("<"):
+                yield tail[1:].partition(">")[0]
+                continue
+            # A bare destination ends at whitespace (optional title) or the outer ')'.
+            parens = 0
+            for i, char in enumerate(tail):
+                if char.isspace() or (char == ")" and not parens):
+                    yield tail[:i]
+                    break
+                if char == "(":
+                    parens += 1
+                elif char == ")":
+                    parens -= 1
+
+
+def _assert_local_links(text, directory):
+    for target in _markdown_link_targets(text):
+        if target.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        relative = unquote(target.partition("#")[0])
+        assert not relative.startswith("/") and "\\" not in relative
+        assert ".." not in Path(relative).parts, f"escaping link: {target}"
+        resolved = (directory / relative).resolve(strict=True)
+        assert resolved.is_relative_to(SKILL) and resolved.is_file()
+
+
+@pytest.mark.parametrize("link", ["[guide [EN]](../outside.md)", "[guide [EN]](<../outside.md>)"])
+def test_nested_label_cannot_hide_escaping_link(link):
+    assert list(_markdown_link_targets(link)) == ["../outside.md"]
+    with pytest.raises(AssertionError, match="escaping link"):
+        _assert_local_links(link, SKILL)
+
+
 def test_skill_self_contained():
     assert [p for p in ROOT.rglob("SKILL.md") if not {".venv", ".git"}.intersection(p.parts)] == [SKILL / "SKILL.md"]
     assert {p.name for p in SKILL.iterdir()} == {"SKILL.md", *GUIDES}
@@ -359,14 +464,7 @@ def test_skill_self_contained():
     for path in SKILL.glob("*.md"):
         text = path.read_text(encoding="utf-8")
         assert "docs/bsu-cabinet/" not in text
-        for target in re.findall(r"\[[^\]]*\]\(([^)]*)\)", text):
-            if target.startswith(("http://", "https://", "mailto:", "#")):
-                continue
-            relative = unquote(target.partition("#")[0])
-            assert not relative.startswith("/") and "\\" not in relative
-            assert ".." not in Path(relative).parts
-            resolved = (path.parent / relative).resolve(strict=True)
-            assert resolved.is_relative_to(SKILL) and resolved.is_file()
+        _assert_local_links(text, path.parent)
 
 
 def test_claude_plugin_manifests():

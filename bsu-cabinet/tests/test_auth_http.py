@@ -154,7 +154,7 @@ def test_redirected_utf8_payload(monkeypatch):
         assert http_client._load_payload(None, "-") == {"план": "тест"}
 
 
-@pytest.mark.parametrize("raw", [b"\xff\xfe", b'{"incomplete":'])
+@pytest.mark.parametrize("raw", [b"\xff\xfe", b'{"Text":"\xff"}', b'{"incomplete":'])
 def test_invalid_payload_blocks_post(raw, tmp_path, fake_server, monkeypatch, capsys):
     base_url, handler = fake_server
     monkeypatch.setenv("BSU_STATE_DIR", str(tmp_path))

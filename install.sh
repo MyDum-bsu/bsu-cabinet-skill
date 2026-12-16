@@ -7,30 +7,39 @@ if ! command -v uv >/dev/null; then
 fi
 
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
-bin="$HOME/.local/bin"
-skills="$HOME/.agents/skills"
-claude_skills="$HOME/.claude/skills"
+home="${HOME%/}"
+bin="$home/.local/bin"
+skills="$home/.agents/skills"
+claude_skills="$home/.claude/skills"
 commands=(bsu-auth bsu-http bsu-dump bsu-public)
 
-# Resolve a forward alias lexically: its destination does not exist yet.
+# Only the directories created in phase 3 may be missing on the alias route.
 forward_alias() {
-    local target part path=''
+    local target parent part path='' missing=''
     local -a parts
     target=$(readlink "$claude_skills") || return 1
-    [[ $target == /* ]] || target="$HOME/.claude/$target"
+    if [[ $target != /* ]]; then
+        parent=$(cd -P -- "$(dirname "$claude_skills")" && pwd -P) || return 1
+        target="$parent/$target"
+    fi
     IFS=/ read -r -a parts <<< "$target"
     for part in "${parts[@]}"; do
-        case "$part" in
-            ''|.) ;;
-            ..) path=${path%/*} ;;
-            *) path="$path/$part" ;;
-        esac
+        [[ -n $part && $part != . ]] || continue
+        if [[ -z $missing && -d "$path/$part" ]]; then
+            path="$path/$part"
+        else
+            # A missing directory cannot be traversed, even to get back via '..'.
+            missing="$missing/$part"
+        fi
     done
-    [[ $path == "$skills" && ! -e "$skills" ]]
+    [[ ! -e $skills && (
+        ( $missing == /.agents/skills && ${path:-/} -ef ${home:-/} ) ||
+        ( $missing == /skills && ${path:-/} -ef "$home/.agents" )
+    ) ]]
 }
 
 # 1. Validate all parents before creating even the first directory.
-for p in "$HOME/.local" "$bin" "$HOME/.agents" "$skills" "$HOME/.claude" "$claude_skills"; do
+for p in "$home/.local" "$bin" "$home/.agents" "$skills" "$home/.claude" "$claude_skills"; do
     if [[ ! -d "$p" && ( -e "$p" || -L "$p" ) ]]; then
         if [[ $p == "$claude_skills" && -L $p ]] && forward_alias; then
             continue
@@ -41,7 +50,8 @@ for p in "$HOME/.local" "$bin" "$HOME/.agents" "$skills" "$HOME/.claude" "$claud
 done
 
 # 2. Refuse conflicts before uv sync, relinking or legacy cleanup.
-for dest in "$bin"/bsu-{auth,http,dump,public} "$skills/bsu-cabinet" "$claude_skills/bsu-cabinet"; do
+check_destination() {
+    local dest=$1 target
     if [[ -e "$dest" && ! -L "$dest" ]]; then
         echo "Установка остановлена: переместите существующий файл или каталог $dest." >&2
         if [[ $dest == */skills/bsu-cabinet ]]; then
@@ -49,18 +59,39 @@ for dest in "$bin"/bsu-{auth,http,dump,public} "$skills/bsu-cabinet" "$claude_sk
         fi
         exit 1
     fi
-done
-uv_tool_dir=$(uv tool dir 2>/dev/null || true)
-for cmd in "${commands[@]}" bsu-eval; do
-    cmd_path="$bin/$cmd"
-    [[ -L $cmd_path ]] || continue
-    target=$(readlink "$cmd_path")
-    [[ $target != "$root/bsu-cabinet/.venv/bin/"* ]] || continue
+    [[ -L $dest ]] || return 0
+    target=$(readlink "$dest")
+    if [[ $target == "$root/bsu-cabinet/.venv/bin/"* || $target == "$root/.agents/skills/bsu-cabinet" ]]; then
+        return 0
+    fi
     if [[ $target == */mo-bsu-cabinet/* || ( -n $uv_tool_dir && $target == "$uv_tool_dir/"* ) ]]; then
-        echo "Ссылкой $cmd_path управляет uv tool. Перед ./install.sh выполните uv tool uninstall mo-bsu-cabinet" >&2
+        echo "Ссылкой $dest управляет uv tool. Перед ./install.sh выполните uv tool uninstall mo-bsu-cabinet" >&2
         exit 1
     fi
-done
+}
+
+check_destinations() {
+    local cmd
+    uv_tool_dir=$(uv tool dir 2>/dev/null || true)
+    uv_tool_dir="${uv_tool_dir%/}"
+    for cmd in "${commands[@]}"; do
+        check_destination "$bin/$cmd"
+    done
+    # bsu-eval is an ownership signal, not a link we publish.
+    if [[ -L "$bin/bsu-eval" ]]; then
+        check_destination "$bin/bsu-eval"
+    fi
+    check_destination "$skills/bsu-cabinet"
+    check_destination "$claude_skills/bsu-cabinet"
+}
+
+publish_link() {
+    local target=$1 dest=$2
+    check_destination "$dest"
+    ln -sfn "$target" "$dest"
+}
+
+check_destinations
 
 # 3. Create the alias target first, then link both skills directly to the clone.
 mkdir -p "$bin" "$skills"
@@ -69,11 +100,12 @@ if [[ ! -d "$claude_skills" ]]; then
 fi
 cd "$root/bsu-cabinet"
 uv sync
+check_destinations
 for cmd in "${commands[@]}"; do
-    ln -sfn "$PWD/.venv/bin/$cmd" "$bin/$cmd"
+    publish_link "$PWD/.venv/bin/$cmd" "$bin/$cmd"
 done
-ln -sfn "$root/.agents/skills/bsu-cabinet" "$skills/bsu-cabinet"
-ln -sfn "$root/.agents/skills/bsu-cabinet" "$claude_skills/bsu-cabinet"
+publish_link "$root/.agents/skills/bsu-cabinet" "$skills/bsu-cabinet"
+publish_link "$root/.agents/skills/bsu-cabinet" "$claude_skills/bsu-cabinet"
 
 # v0.1 cleanup. Leave regular files, directories and link targets untouched.
 for old in "$bin"/bsu-{browser,cabinet} "$skills"/bsu-cabinet-{login,individual-plan,lesson-card}; do

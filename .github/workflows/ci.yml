@@ -133,6 +133,7 @@ jobs:
                   )
                   watchdog = threading.Timer(60, proc.kill)
                   watchdog.start()
+                  first = ""
                   try:
                       first = proc.stdout.readline()
                       url = re.search(r'http://127\.0\.0\.1:[1-9]\d+/', first)[0]
@@ -172,7 +173,8 @@ jobs:
         shell: bash
         run: |
           bash -n install.sh
-          export HOME="$(mktemp -d)" DISABLE_TELEMETRY=1
+          HOME="$(mktemp -d)"
+          export HOME DISABLE_TELEMETRY=1
           mkdir "$HOME/project"
           git archive HEAD | tar -x -C "$HOME/project"
           cd "$HOME/project"

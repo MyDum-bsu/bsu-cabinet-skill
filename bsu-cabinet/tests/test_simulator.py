@@ -592,7 +592,7 @@ def test_simulator_cli_entrypoint_serves_login():
 
     env = dict(os.environ)
     src_dir = str(Path(__file__).resolve().parents[1] / "src")
-    env["PYTHONPATH"] = f"{src_dir}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_dir
+    env["PYTHONPATH"] = os.pathsep.join([src_dir, env["PYTHONPATH"]]) if env.get("PYTHONPATH") else src_dir
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "bsu_cabinet.simulator", "--port", str(port)],
