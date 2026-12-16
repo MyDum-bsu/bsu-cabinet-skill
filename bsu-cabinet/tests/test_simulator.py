@@ -155,7 +155,8 @@ def test_fail_closed_write_blocking_and_mandatory_readback_audit(tmp_path: Path,
         ]
         audit_path = tmp_path / "audit.jsonl"
         assert audit_path.exists()
-        assert stat.S_IMODE(os.stat(audit_path).st_mode) == 0o600
+        if os.name == "posix":
+            assert stat.S_IMODE(os.stat(audit_path).st_mode) == 0o600
         entries = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
         assert len(entries) == 1
         assert entries[0]["action"] == "Teacher/PersonalPlanSaveTable"

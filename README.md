@@ -4,7 +4,7 @@
 
 Помогает сверить учебную нагрузку с Excel, заполнить индивидуальный план, проверить рейтинг ППС и подготовить карточки занятий. Перед сохранением можно посмотреть, какие строки изменятся.
 
-Установщик добавляет четыре команды.
+Основные команды:
 
 | Команда | Назначение |
 |---|---|
@@ -13,17 +13,52 @@
 | `bsu-http` | Прочитать данные кабинета и сохранить подтверждённые изменения. |
 | `bsu-dump` | Преобразовать HTML кабинета или таблицу нагрузки XLSX в JSON. |
 
-Для работы с [публичными источниками](docs/bsu-cabinet/public-sources.md) после `./install.sh` достаточно запустить `bsu-public sources --markdown`. Справочник доступен даже без сети. Вход по SMS нужен для личного кабинета.
+[Публичные источники](docs/bsu-cabinet/public-sources.md) доступны без входа, справочник работает даже без сети. Вход по SMS нужен только для личного кабинета.
 
-## Быстрый старт для нового пользователя
+## Быстрый старт как скилл без `git clone`
 
-Понадобятся Git, Bash, [uv](https://docs.astral.sh/uv/getting-started/installation/) и разблокированное системное хранилище паролей. В терминале на своём компьютере выполните
+Для Claude Code, Codex, Cursor и Antigravity на Linux, macOS и Windows установите [uv](https://docs.astral.sh/uv/getting-started/installation/) и Git. Подключите навык **одним** из способов:
+
+- Через skills.sh для любого агента: `npx skills add MyDum-bsu/bsu-cabinet-skill -g`.
+- В Claude Code без Node.js и `npx` выполните:
+
+  ```text
+  /plugin marketplace add MyDum-bsu/bsu-cabinet-skill
+  /plugin install bsu-cabinet@bsu-cabinet-skill
+  ```
+
+Навык содержит инструкции. Команды CLI установите отдельно в терминале:
+
+```bash
+uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
+uv tool update-shell
+```
+
+Откройте новый терминал или обновите `PATH` в текущем:
+
+- Linux / macOS / WSL2: `export PATH="$(uv tool dir --bin):$PATH"`
+- Windows PowerShell: `$env:Path = "$(uv tool dir --bin);$env:Path"`
+
+Проверка без входа: `bsu-public sources --markdown` и `bsu-auth --help`. Для входа выполните `bsu-auth setup`. Обновление CLI: `uv tool upgrade mo-bsu-cabinet`.
+
+## Установка из локального клона (Linux / macOS / WSL2)
+
+Если хотите работать с исходниками, используйте Git, Bash и `uv`. Запускайте `./install.sh` только в собственном клоне, не в кэше плагина. Установщик создаёт ссылки на команды в `~/.local/bin` и на навык в `~/.agents/skills/bsu-cabinet` и `~/.claude/skills/bsu-cabinet`. Из корня клона плагин также можно загрузить командой `claude --plugin-dir .`.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 git clone https://github.com/MyDum-bsu/bsu-cabinet-skill.git && \
   cd bsu-cabinet-skill && ./install.sh && bsu-auth setup
 ```
+
+### Переход между способами
+
+- **CLI.** Перед переходом с `uv tool` на `./install.sh` выполните `uv tool uninstall mo-bsu-cabinet`. При конфликте установщик остановится и напомнит об этом. В обратном направлении проверьте, что `~/.local/bin/bsu-{auth,http,dump,public}` — ссылки на ваш клон, удалите только эти ссылки и выполните `uv tool install` из быстрого старта.
+- **Навык.** Перед переходом с `npx skills add -g` на `./install.sh` выполните `npx skills remove bsu-cabinet -g`. Если в одном из каталогов навыка осталась своя копия, переместите её в безопасное место. Установщик не заменяет обычные файлы и каталоги.
+
+## Первый вход в кабинет
+
+Разблокируйте системное хранилище паролей (на Windows — Диспетчер учётных данных). После запуска `bsu-auth setup`:
 
 1. На открывшейся странице введите логин и пароль кабинета БГУ.
 2. Нажмите «Сохранить и получить SMS». Введите четыре цифры из сообщения.

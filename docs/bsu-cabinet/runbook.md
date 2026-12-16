@@ -2,7 +2,28 @@
 
 ## Установка и обновление
 
-Из корня проекта выполните `./install.sh`. Нужны Bash и `uv`. Установщик синхронизирует окружение, создаёт ссылки на четыре команды в `~/.local/bin` и навык в `~/.agents/skills/bsu-cabinet`, затем запускает `bsu-auth check`. Если на месте ссылки уже есть обычный файл или каталог, установка остановится до синхронизации. Добавьте `~/.local/bin` в PATH. При переходе с v0.1 старые ссылки удаляются, логин и пароль остаются на месте.
+Нужны Git и [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+**Без клона (Linux / macOS / Windows).** Для любого агента выполните `npx skills add MyDum-bsu/bsu-cabinet-skill -g`. Альтернатива для Claude Code без Node.js: `/plugin marketplace add MyDum-bsu/bsu-cabinet-skill`, затем `/plugin install bsu-cabinet@bsu-cabinet-skill`. Не запускайте `./install.sh` из кэша плагина. Установите CLI отдельно:
+
+```bash
+uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
+uv tool update-shell
+```
+
+Откройте новый терминал или обновите `PATH` в текущем:
+
+- Linux / macOS / WSL2: `export PATH="$(uv tool dir --bin):$PATH"`
+- Windows PowerShell: `$env:Path = "$(uv tool dir --bin);$env:Path"`
+
+Проверьте `bsu-public sources --markdown` и `bsu-auth --help`. Обновление CLI: `uv tool upgrade mo-bsu-cabinet`.
+
+**Из клона (Linux / macOS / WSL2).** В Bash выполните `export PATH="$HOME/.local/bin:$PATH"`, затем `./install.sh` из корня клона. Для обновления — `git pull --ff-only && ./install.sh`. Установщик синхронизирует окружение, создаёт ссылки на четыре команды в `~/.local/bin` и на навык в `~/.agents/skills/bsu-cabinet` и `~/.claude/skills/bsu-cabinet`, затем запускает `bsu-auth check`. При переходе с v0.1 старые ссылки удаляются, логин и пароль остаются на месте.
+
+**Смена способа установки.** Установщик проверяет конфликты до синхронизации и не заменяет обычные файлы, каталоги и ссылки `uv tool`.
+
+- CLI: перед `./install.sh` удалите установку `uv tool` командой `uv tool uninstall mo-bsu-cabinet`. Для обратного перехода удалите только проверенные ссылки на клон `~/.local/bin/bsu-{auth,http,dump,public}`, затем выполните `uv tool install` выше.
+- Навык: для перехода с `npx skills add -g` на клон выполните `npx skills remove bsu-cabinet -g`. Собственные копии навыка заранее переместите из каталогов назначения.
 
 ## Публичные данные без входа
 

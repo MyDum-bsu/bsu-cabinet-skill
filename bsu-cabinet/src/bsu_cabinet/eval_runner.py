@@ -781,6 +781,17 @@ def _run_reference_solver(
 # ---------------------------------------------------------------------------
 
 
+def _split_agent_cmd(agent_cmd: str, *, posix: bool) -> list[str]:
+    tokens = shlex.split(agent_cmd, posix=posix)
+    if posix:
+        return tokens
+    # Non-POSIX shlex keeps backslashes but also leaves the surrounding quotes.
+    return [
+        token[1:-1] if len(token) >= 2 and token[0] in "\"'" and token[-1] == token[0] else token
+        for token in tokens
+    ]
+
+
 def _build_agent_argv(
     agent_cmd: str,
     *,
@@ -797,7 +808,7 @@ def _build_agent_argv(
         "{state_dir}": str(state_dir),
         "{scenario_id}": scenario_id,
     }
-    raw_tokens = shlex.split(agent_cmd)
+    raw_tokens = _split_agent_cmd(agent_cmd, posix=os.name != "nt")
     if not raw_tokens:
         raise ValueError("--agent-cmd must not be empty")
     argv: list[str] = []
@@ -911,8 +922,10 @@ def _run_agent_subprocess(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        start_new_session=(os.name == "posix"),
     )
     stdout = ""
     stderr = ""
@@ -923,7 +936,10 @@ def _run_agent_subprocess(
             error = f"Agent exited with code {proc.returncode}"
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
         except ProcessLookupError:
             pass
         try:
@@ -1056,6 +1072,7 @@ def _parse_scenario_args(raw_list: list[str] | None) -> list[str] | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    dump.configure_cli_output()
     parser = argparse.ArgumentParser(
         prog="bsu-eval",
         description="Run the synthetic BSU cabinet eval suite against BsuSimulatorServer",

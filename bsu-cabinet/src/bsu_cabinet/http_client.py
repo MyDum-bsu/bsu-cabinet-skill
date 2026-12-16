@@ -26,6 +26,7 @@ from .auth import (
 from .auth import (
     base_url as resolve_base_url,
 )
+from .dump import configure_cli_output, read_stdin_utf8
 
 # Explicit read-only POST endpoints (every other POST is treated as mutating and blocked without --apply).
 READONLY_POST_ALLOWLIST = {
@@ -180,7 +181,7 @@ class BsuHttpClient:
 
 def _load_payload(data: str | None, data_file: str | None) -> Any | None:
     if data_file:
-        text = sys.stdin.read() if data_file == "-" else Path(data_file).read_text(encoding="utf-8")
+        text = read_stdin_utf8() if data_file == "-" else Path(data_file).read_text(encoding="utf-8")
         return json.loads(text)
     if data is not None:
         return json.loads(data)
@@ -188,6 +189,7 @@ def _load_payload(data: str | None, data_file: str | None) -> Any | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_cli_output()
     p = argparse.ArgumentParser(prog="bsu-http", description="Authenticated HTTP/JSON client for BSU cabinet")
     sub = p.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("get", help="HTTP GET path (read-only)")
@@ -216,7 +218,11 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdout.write(res["body"])
             return 0
         if args.cmd == "post":
-            payload = _load_payload(args.data, args.data_file)
+            try:
+                payload = _load_payload(args.data, args.data_file)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                print(json.dumps({"blocked": True, "error": "Expected UTF-8 JSON payload"}), file=sys.stderr)
+                return 2
             res = client.post(args.action, payload, apply=args.apply, verify_get=args.verify_get)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0

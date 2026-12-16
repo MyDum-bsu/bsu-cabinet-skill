@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .creds import get_password, prompt_and_save, stored_login
+from .dump import configure_cli_output, read_stdin_utf8
 
 DEFAULT_BASE_URL = "https://teacher-cabinet.bsu.by"
 BASE_URL = DEFAULT_BASE_URL
@@ -195,6 +196,7 @@ def finish_sms_http(code: str, path: Path | None = None) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_cli_output()
     p = argparse.ArgumentParser(prog="bsu-auth", description="BSU teacher cabinet cookie session manager")
     sub = p.add_subparsers(dest="cmd", required=True)
     setup = sub.add_parser("setup", help="Настроить вход на локальной странице")
@@ -229,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(start_sms_http(), ensure_ascii=False))
         return 0
     if args.cmd == "finish-sms":
-        code = sys.stdin.read().strip() if args.stdin else (args.code or "")
+        code = read_stdin_utf8().strip() if args.stdin else (args.code or "")
         print(json.dumps(finish_sms_http(code), ensure_ascii=False))
         return 0
     if args.cmd == "login":

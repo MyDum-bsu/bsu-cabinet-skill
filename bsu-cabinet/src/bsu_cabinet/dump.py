@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass, field, replace
@@ -308,11 +309,31 @@ def dump_xlsx(path: Path, sheet_name: str | None = None) -> dict[str, Any]:
         wb.close()
 
 
+def configure_cli_output() -> None:
+    """Emit UTF-8 even when Windows selects a legacy code page for pipes."""
+    if os.name == "nt":
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding="utf-8")
+            except (AttributeError, OSError, ValueError):
+                pass
+
+
+def read_stdin_utf8(*, errors: str = "strict") -> str:
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is None:
+        return sys.stdin.read()
+    return buffer.read().decode("utf-8", errors=errors)
+
+
 def _read_input(src: str) -> str:
-    return sys.stdin.read() if src == "-" else Path(src).read_text(encoding="utf-8", errors="replace")
+    if src == "-":
+        return read_stdin_utf8(errors="replace")
+    return Path(src).read_text(encoding="utf-8", errors="replace")
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_cli_output()
     p = argparse.ArgumentParser(prog="bsu-dump", description="Dump BSU cabinet HTML or Excel to compact JSON")
     sub = p.add_subparsers(dest="cmd", required=True)
     h = sub.add_parser("html", help="Parse HTML file (or '-' for stdin) to structured JSON")

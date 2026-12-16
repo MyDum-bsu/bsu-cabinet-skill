@@ -5,7 +5,7 @@ description: "Кабинет преподавателя БГУ (teacher-cabinet.
 
 # Кабинет преподавателя БГУ (`teacher-cabinet.bsu.by`)
 
-Установщик добавляет четыре утилиты. Для работы с порталом нужна сессия кабинета, публичные источники доступны без входа.
+Сначала проверь [установку и первый вход](#установка-и-первый-вход). Для работы с порталом нужна сессия кабинета, публичные источники доступны без входа.
 
 | Инструмент | Назначение |
 |---|---|
@@ -14,7 +14,7 @@ description: "Кабинет преподавателя БГУ (teacher-cabinet.
 | `bsu-dump` | Парсер HTML-таблиц кабинета и Excel (`.xlsx`) → компактный JSON (`bsu-dump html`, `bsu-dump xlsx`). |
 | `bsu-public` | Справочник источников, расписание ФПМИ, поиск в ЭБ БГУ и извлечение текста программ из PDF. Только чтение, без cookie кабинета. |
 
-См. [карту кабинета и схемы SendModel](cabinet-map.md), [публичные источники](public-sources.md), [индивидуальный план](../../../docs/bsu-cabinet/individual-plan-guide.md) и [карточки занятий](../../../docs/bsu-cabinet/lesson-card-guide.md).
+См. [карту кабинета и схемы SendModel](cabinet-map.md), [публичные источники](public-sources.md), [индивидуальный план](individual-plan-guide.md) и [карточки занятий](lesson-card-guide.md).
 
 ## Автономный сбор публичного контекста (до вопросов преподавателю)
 
@@ -30,7 +30,25 @@ description: "Кабинет преподавателя БГУ (teacher-cabinet.
 
 ## Установка и первый вход
 
-В корне проекта запусти `./install.sh`. При обновлении с v0.1 логин и пароль сохраняются. Для первого входа предложи преподавателю выполнить `bsu-auth setup` на своём компьютере. Логин, пароль и код SMS вводятся на локальной странице. Не запрашивай пароль в чате. Без автоматического запуска браузера доступен `bsu-auth setup --no-browser --port 0`. Страница закроет сервер после подтверждения сессии или пяти минут бездействия.
+Нужен [uv](https://docs.astral.sh/uv/getting-started/installation/). До запуска команд проверь наличие `bsu-public` и `bsu-auth` в `PATH` (`command -v bsu-public bsu-auth` или `Get-Command bsu-public,bsu-auth` в PowerShell). Если утилит нет, выбери способ установки:
+
+**Отдельный навык skills.sh или плагин Claude Code (по умолчанию, Linux, macOS, Windows).** Никогда не запускай `./install.sh` из кэша плагина `~/.claude/plugins/cache/...`, даже если скрипт там есть. Установи CLI отдельно:
+
+```bash
+uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
+uv tool update-shell
+```
+
+Открой новый терминал или обнови `PATH` в текущем:
+
+- Linux / macOS / WSL2: `export PATH="$(uv tool dir --bin):$PATH"`
+- Windows PowerShell: `$env:Path = "$(uv tool dir --bin);$env:Path"`
+
+Проверь `bsu-public sources --markdown` и `bsu-auth --help`. Обновление CLI: `uv tool upgrade mo-bsu-cabinet`.
+
+**Только для клона, созданного пользователем на Linux / macOS / WSL2:** запусти `./install.sh` из корня клона. При обновлении с v0.1 логин и пароль сохраняются. Если `uv tool` управляет `~/.local/bin/bsu-*` или копия навыка занимает `~/.agents/skills/bsu-cabinet` либо `~/.claude/skills/bsu-cabinet`, установщик остановится и подскажет, как перейти на установку из клона.
+
+`bsu-public` работает сразу без входа. Только для личного кабинета `teacher-cabinet.bsu.by` предложи преподавателю выполнить `bsu-auth setup` на своём компьютере. Логин, пароль и код SMS вводятся на локальной странице. Не запрашивай пароль в чате. Без автоматического запуска браузера доступен `bsu-auth setup --no-browser --port 0`. Страница закроет сервер после подтверждения сессии или пяти минут бездействия.
 
 ## Четыре шага для работы с личным кабинетом
 

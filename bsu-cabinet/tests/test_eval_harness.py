@@ -7,12 +7,15 @@ import importlib
 import importlib.util
 import json
 import os
+import shlex
 import socket
+import subprocess
 import sys
 import tomllib
 from dataclasses import replace
 from http.client import HTTPConnection
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -381,10 +384,34 @@ def test_token_usage_parser_extracts_json_telemetry():
     }
 
 
+def _agent_cmd(script, *args):
+    argv = [sys.executable, str(script), *args]
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
+def test_windows_agent_argv_preserves_backslashes_and_spaces(monkeypatch):
+    runner = _runner_mod()
+    python = r"D:\a\repo\bsu-cabinet\.venv\Scripts\python.exe"
+    script = r"C:\Users\Demo User\script.py"
+    workspace = PureWindowsPath(r"D:\demo folder\workspace")
+    prompt = workspace / "prompt file.txt"
+    state = workspace / "state"
+    cmd = f'''{python} "{script}" '{{prompt_file}}' "{{workspace}}" {{base_url}} {{state_dir}} {{scenario_id}}'''
+    assert runner._split_agent_cmd(cmd, posix=False) == [
+        python, script, "{prompt_file}", "{workspace}", "{base_url}", "{state_dir}", "{scenario_id}",
+    ]
+    monkeypatch.setattr(runner, "os", SimpleNamespace(name="nt"))
+    url = "http://127.0.0.1:8080"
+    argv = runner._build_agent_argv(
+        cmd, prompt_file=prompt, workspace_dir=workspace, base_url=url, state_dir=state, scenario_id=S7,
+    )
+    assert argv == [python, script, str(prompt), str(workspace), url, str(state), S7]
+
+
 def test_agent_mode_isolates_env_parses_telemetry_and_tears_down_server(tmp_path: Path):
     runner = _runner_mod()
     env_capture_file = tmp_path / "captured_env.json"
-    agent_script = tmp_path / "dummy_agent.py"
+    agent_script = tmp_path / "dummy agent.py"
     agent_script.write_text(
         "\n".join(
             [
@@ -418,7 +445,7 @@ def test_agent_mode_isolates_env_parses_telemetry_and_tears_down_server(tmp_path
         encoding="utf-8",
     )
 
-    cmd = f"{sys.executable} {agent_script} {{prompt_file}} {{workspace}}"
+    cmd = _agent_cmd(agent_script, "{prompt_file}", "{workspace}")
     report = runner.run_eval(
         mode="agent",
         agent_cmd=cmd,
@@ -460,7 +487,7 @@ def test_agent_mode_enforces_timeout_and_guarantees_server_teardown(tmp_path: Pa
         encoding="utf-8",
     )
 
-    cmd = f"{sys.executable} {slow_script}"
+    cmd = _agent_cmd(slow_script)
     report = runner.run_eval(
         mode="agent",
         agent_cmd=cmd,
@@ -565,7 +592,7 @@ def test_agent_mode_s6_triggers_mid_run_session_expiry_and_scores_recovery(tmp_p
 
     report = runner.run_eval(
         mode="agent",
-        agent_cmd=f"{sys.executable} {agent_script}",
+        agent_cmd=_agent_cmd(agent_script),
         scenario_ids=["S6_auth_expiry_and_fail_closed"],
         timeout=30.0,
     )
@@ -912,7 +939,7 @@ _solve_s7(BsuHttpClient())
         encoding="utf-8",
     )
     result = _runner_mod().run_scenario(
-        S7, mode="agent", agent_cmd=f"{sys.executable} {agent} {'slow' if timeout else 'fast'}",
+        S7, mode="agent", agent_cmd=_agent_cmd(agent, "slow" if timeout else "fast"),
         timeout=0.75 if timeout else 30,
     )
     if timeout:
@@ -1111,7 +1138,12 @@ def test_agent_env_prioritizes_unresolved_venv_bin(tmp_path, monkeypatch):
     mat = _scenarios_mod().materialize_scenario(S7, tmp_path)
     executable = tmp_path / ".venv" / "bin" / "python"
     executable.parent.mkdir(parents=True)
-    executable.symlink_to(Path(sys.executable).resolve())
+    try:
+        executable.symlink_to(Path(sys.executable).resolve())
+    except OSError:
+        if os.name == "posix":
+            raise
+        pytest.skip("symlinks unavailable without privilege on Windows")
     monkeypatch.setattr(sys, "executable", str(executable))
     monkeypatch.setenv("PATH", os.pathsep.join(["/other/bin", str(executable.resolve().parent)]))
     env = runner._build_agent_env(base_url="http://127.0.0.1", state_dir=tmp_path, mat=mat)

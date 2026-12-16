@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import os
 import stat
+import sys
 import threading
 from pathlib import Path
 from typing import ClassVar
@@ -70,8 +72,8 @@ def fake_server():
 def test_save_cookies_chmod_600(tmp_path: Path):
     cookie_file = tmp_path / "cookies.json"
     auth.save_cookies([{"name": "ASP.NET_SessionId", "value": "abc", "domain": "127.0.0.1"}], cookie_file)
-    mode = stat.S_IMODE(os.stat(cookie_file).st_mode)
-    assert mode == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(cookie_file).st_mode) == 0o600
     jar = auth.load_cookie_jar(cookie_file)
     assert len(jar) == 1
 
@@ -116,7 +118,8 @@ def test_mutating_post_with_apply_does_mandatory_readback_and_audit(tmp_path: Pa
     audit = (tmp_path / "audit.jsonl").read_text(encoding="utf-8").strip().splitlines()
     assert len(audit) == 1
     assert json.loads(audit[0])["action"] == "Teacher/PersonalPlanSaveTable"
-    assert stat.S_IMODE(os.stat(tmp_path / "audit.jsonl").st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(tmp_path / "audit.jsonl").st_mode) == 0o600
 
 
 def test_not_authorize_raises_auth_expired(tmp_path: Path, fake_server):
@@ -142,6 +145,35 @@ def test_rating_default_verify_path_and_error_access_detection():
     assert http_client._is_auth_expired_path("/ErrorAccess") is True
     assert http_client._is_auth_expired_path("/TimeOut/ErrorTimeOut") is True
     assert http_client._is_auth_expired_path("/PersonalCabinet") is False
+
+
+def test_redirected_utf8_payload(monkeypatch):
+    text = '{"план":"тест"}'
+    for stream in (io.StringIO(text), io.TextIOWrapper(io.BytesIO(text.encode()), encoding="cp1252")):
+        monkeypatch.setattr(sys, "stdin", stream)
+        assert http_client._load_payload(None, "-") == {"план": "тест"}
+
+
+@pytest.mark.parametrize("raw", [b"\xff\xfe", b'{"incomplete":'])
+def test_invalid_payload_blocks_post(raw, tmp_path, fake_server, monkeypatch, capsys):
+    base_url, handler = fake_server
+    monkeypatch.setenv("BSU_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("BSU_BASE_URL", base_url)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252"))
+    assert http_client.main(["post", "RatingPTS/DataInputSave", "--data-file", "-", "--apply"]) == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["blocked"] and error["error"]
+    assert not handler.log_requests
+
+
+def test_finish_sms_reads_utf8_pipe(monkeypatch):
+    # Unicode whitespace must be stripped after UTF-8 decoding, not as cp1252.
+    raw = "\u20034242\n".encode()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252"))
+    codes = []
+    monkeypatch.setattr(auth, "finish_sms_http", codes.append)
+    assert auth.main(["finish-sms", "--stdin"]) == 0
+    assert codes == ["4242"]
 
 
 def test_cli_blocks_write_with_exit_code_2(tmp_path: Path, monkeypatch):

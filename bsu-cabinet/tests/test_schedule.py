@@ -784,7 +784,7 @@ def test_index_and_find_cli(tmp_path, monkeypatch, capsys, book_a):
 
     html = drive_folder_cards_html([book_entry("DEMO", INDEX_NAME_A)])
     path = tmp_path / "folder.html"
-    path.write_text(html)
+    path.write_text(html, encoding="utf-8")
     assert main(["schedule-index", "--file", str(path)]) == 0
     index = capsys.readouterr().out
     assert json.loads(index)["data"]["books"][0]["id"] == "DEMO"
@@ -1231,11 +1231,11 @@ def test_schedule_cli_blocked_documents_keep_default_data(tmp_path, capsys, book
     assert doc["data"] == {"folderId": None, "source": None, "observedAt": None, "books": []}
     period = ("--from", "2026-09-01", "--to", "2026-09-30")
     _assert_empty_slots(_schedule_cli(capsys, "--book", path, *period, code=2), "input-invalid")
-    path.write_text("[]")
+    path.write_text("[]", encoding="utf-8")
     _assert_empty_slots(_schedule_cli(capsys, path, *period, code=2), "input-invalid")
     _assert_empty_slots(_schedule_cli(capsys, "--book", book_a, "--exceptions", path, *period, code=2),
                         "exception-invalid")
-    path.write_text(json.dumps(index_document(b"", source="demo", observed_at="t")))
+    path.write_text(json.dumps(index_document(b"", source="demo", observed_at="t")), encoding="utf-8")
     _assert_empty_slots(_schedule_cli(capsys, path, *period, code=2), "markup-unrecognized")
 
 

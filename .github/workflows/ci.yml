@@ -1,0 +1,187 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bsu-cabinet
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+      - run: uv lock --check
+      - run: uv sync --frozen --extra dev
+      - run: uv run --extra dev ruff check src tests
+      - run: uv run --extra dev pytest -q
+      - run: uv run bsu-eval --mode reference --format markdown
+
+      - name: Install the checked-out commit as an isolated tool
+        working-directory: ${{ runner.temp }}
+        shell: python {0}
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+
+          repo = Path(os.environ['GITHUB_WORKSPACE'])
+          temp = Path.cwd()
+          paths = {
+              'UV_TOOL_DIR': temp / 'tools',
+              'UV_TOOL_BIN_DIR': temp / 'tool-bin',
+              'BSU_STATE_DIR': temp / 'bsu-state',
+          }
+          for entry in os.get_exec_path():
+              assert Path(entry) != paths['UV_TOOL_BIN_DIR']
+              assert not Path(entry).is_relative_to(repo / 'bsu-cabinet/.venv')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              for key, path in paths.items():
+                  os.environ[key] = str(path)
+                  print(f'{key}={path}', file=env)
+          subprocess.run(['uv', 'tool', 'install', f'git+{repo.as_uri()}#subdirectory=bsu-cabinet'], check=True)
+      - name: Prepend the tool bin directory (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Prepend the tool bin directory (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: uv tool dir --bin >> $env:GITHUB_PATH
+
+      - name: Verify standalone commands and drive the installed setup wizard
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          # Use the tool's Python for the simulator, without activating its environment.
+          python_bin=bin/python
+          if [[ $RUNNER_OS == Windows ]]; then python_bin=Scripts/python.exe; fi
+          "$UV_TOOL_DIR/mo-bsu-cabinet/$python_bin" - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import secrets
+          import shutil
+          import subprocess
+          import threading
+          from urllib.parse import urlencode
+          from urllib.request import ProxyHandler, build_opener
+
+          import keyring
+          from bsu_cabinet.simulator import BsuSimulatorServer
+
+          repo = Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          assert not Path.cwd().resolve().is_relative_to(repo)
+          for name in ('bsu-public', 'bsu-auth', 'bsu-http', 'bsu-dump'):
+              exe = Path(shutil.which(name))
+              # POSIX entry points are symlinks into the isolated uv tool environment.
+              assert exe.parent.resolve() == Path(os.environ['UV_TOOL_BIN_DIR']).resolve()
+              assert not exe.resolve(strict=True).is_relative_to(repo)
+
+          def cli(*args, data=None):
+              return subprocess.check_output(args, input=data, timeout=30).decode('utf-8')
+
+          assert 'ФПМИ' in cli('bsu-public', 'sources', '--markdown')
+          assert 'setup' in cli('bsu-auth', '--help')
+          html = '<table><tr><td>план занятий</td></tr></table>'
+          dump = json.loads(cli('bsu-dump', 'html', '-', data=html.encode('utf-8')))
+          assert dump['tables'][0]['rows'][0]['cells'][0]['text'] == 'план занятий'
+
+          windows = os.name == 'nt'
+          login = 'ci_' + secrets.token_hex(12)
+          password = secrets.token_urlsafe(32)
+          service = 'bsu-cabinet'
+          opener = build_opener(ProxyHandler({}))
+
+          def page(**fields):
+              data = urlencode(fields).encode() if fields else None
+              with opener.open(url, data=data, timeout=15) as response:
+                  body = response.read().decode('utf-8')
+              assert password not in body and login not in body
+              return body
+
+          def csrf(body):
+              return re.search(r'name="csrf" value="([\w-]{43})"', body)[1]
+
+          if windows:
+              assert keyring.get_keyring().__module__ == 'keyring.backends.Windows'
+              assert keyring.get_password(service, login) is None
+          try:
+              with BsuSimulatorServer(credentials=(login, password)) as portal:
+                  os.environ['BSU_BASE_URL'] = portal.url
+                  proc = subprocess.Popen(
+                      ['bsu-auth', 'setup', '--no-browser', '--port', '0'],
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8',
+                  )
+                  watchdog = threading.Timer(60, proc.kill)
+                  watchdog.start()
+                  try:
+                      first = proc.stdout.readline()
+                      url = re.search(r'http://127\.0\.0\.1:[1-9]\d+/', first)[0]
+                      result = page(csrf=csrf(page()), login=login, password=password)
+                      if windows:
+                          assert 'Код из SMS' in result
+                          sms = page()
+                          assert 'Код из SMS' in sms
+                          assert 'Сессия активна!' in page(csrf=csrf(sms), code='4242')
+                          assert proc.wait(timeout=15) == 0
+                          assert json.loads(cli('bsu-auth', 'check'))['authenticated'] is True
+                          assert keyring.get_password(service, login) == password
+                      else:
+                          assert 'разблокируйте системное хранилище' in result
+                          assert not portal.request_log()
+                          assert not (Path(os.environ['BSU_STATE_DIR']) / 'login').exists()
+                  finally:
+                      watchdog.cancel()
+                      if proc.poll() is None:
+                          proc.kill()
+                      out, err = proc.communicate(timeout=15)
+                      for value in (password, login):
+                          assert value not in first + out + err
+          finally:
+              if windows and keyring.get_password(service, login) is not None:
+                  keyring.delete_password(service, login)
+                  assert keyring.get_password(service, login) is None
+          PY
+
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '22'
+      - name: Verify the portable Claude Code skill copy
+        if: runner.os == 'Linux'
+        working-directory: .
+        shell: bash
+        run: |
+          bash -n install.sh
+          export HOME="$(mktemp -d)" DISABLE_TELEMETRY=1
+          mkdir "$HOME/project"
+          git archive HEAD | tar -x -C "$HOME/project"
+          cd "$HOME/project"
+          npx --yes skills add . --list | tee "$HOME/skills.txt"
+          grep -q bsu-cabinet "$HOME/skills.txt"
+          npx --yes skills add . --skill bsu-cabinet -a claude-code --copy -y
+          copy=.claude/skills/bsu-cabinet
+          test ! -L "$copy"
+          for file in SKILL.md cabinet-map.md public-sources.md individual-plan-guide.md lesson-card-guide.md; do
+            test -f "$copy/$file" && test ! -L "$copy/$file" || exit 1
+            cmp -s ".agents/skills/bsu-cabinet/$file" "$copy/$file"
+          done

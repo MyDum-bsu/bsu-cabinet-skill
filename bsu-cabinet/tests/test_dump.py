@@ -2,14 +2,40 @@
 
 from __future__ import annotations
 
+import io
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import openpyxl
 import pytest
 
+from bsu_cabinet import dump
 from bsu_cabinet.dump import dump_xlsx, parse_html
 from bsu_cabinet.eval_runner import _extract_id_emp
 from bsu_cabinet.simulator import BsuSimulatorServer
+
+
+def test_html_pipe_is_utf8(monkeypatch):
+    html = "<td>план занятий</td>"
+    for suffix in (b"", b"\xff"):
+        raw = io.BytesIO(html.encode() + suffix)
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(raw, encoding="cp1252"))
+        assert dump._read_input("-") == html + suffix.decode(errors="replace")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(html))
+    assert dump._read_input("-") == html
+
+
+def test_windows_output_handles_custom_streams(monkeypatch):
+    monkeypatch.setattr(dump, "os", SimpleNamespace(name="nt"))
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(dump, "sys", SimpleNamespace(stdout=out, stderr=err))
+    dump.configure_cli_output()
+    assert out.encoding == err.encoding == "utf-8"
+    dump.sys.stdout = io.StringIO()
+    err.close()
+    dump.configure_cli_output()
 
 
 def test_parse_html_extracts_tables_status_selects_and_checkboxes():

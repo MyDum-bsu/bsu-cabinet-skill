@@ -1,0 +1,19 @@
+{
+  "name": "bsu-cabinet-skill",
+  "owner": {
+    "name": "MyDum-bsu"
+  },
+  "metadata": {
+    "description": "Навык и CLI-инструменты для кабинета преподавателя БГУ и публичных источников ФПМИ.",
+    "version": "0.2.0"
+  },
+  "plugins": [
+    {
+      "name": "bsu-cabinet",
+      "source": "./",
+      "description": "Кабинет преподавателя БГУ (teacher-cabinet.bsu.by): вход по SMS, индивидуальный план, рейтинг ППС, карточки занятий (КАР), расписание ФПМИ и поиск в ЭБ БГУ.",
+      "category": "productivity",
+      "tags": ["bsu", "fpmi", "education", "elib"]
+    }
+  ]
+}

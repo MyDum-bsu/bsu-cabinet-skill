@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import elib, schedule
+from .dump import configure_cli_output
 from .public_http import PublicHttpClient
 from .public_sources import sources_document, sources_markdown
 from .schema import STATUS_BLOCKED, dumps, envelope, exit_code, issue
@@ -119,6 +120,7 @@ def _schedule(command, client, args):
 
 
 def main(argv=None) -> int:
+    configure_cli_output()
     args = vars(_parser().parse_args(argv))
     command = args.pop("command")
     if command == "sources":

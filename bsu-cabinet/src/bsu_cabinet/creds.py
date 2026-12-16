@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import getpass
 import os
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -58,6 +59,30 @@ def get_password(login: str) -> str:
     return password
 
 
+def _write_login(login: str) -> None:
+    if hasattr(os, "O_NOFOLLOW") and hasattr(os, "fchmod"):
+        fd = os.open(LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            os.fchmod(fd, 0o600)
+            file.write(login + "\n")
+        return
+
+    # Inherit the private state directory ACL and close the file before Windows rename.
+    if LOGIN_FILE.is_symlink():
+        raise OSError("refusing symlink login file")
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=STATE_DIR, prefix=".login.", suffix=".tmp", delete=False
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(login + "\n")
+        os.replace(tmp_path, LOGIN_FILE)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
 def save_credentials(login: str, password: str) -> None:
     login = login.strip()
     if not login or not password or "\n" in login or "\r" in login:
@@ -65,11 +90,10 @@ def save_credentials(login: str, password: str) -> None:
     backend = _system_keyring()
     try:
         STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if LOGIN_FILE.is_symlink():
+            raise OSError("refusing symlink login file")
         backend.set_password(SERVICE, login, password)
-        fd = os.open(LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            os.fchmod(fd, 0o600)
-            file.write(login + "\n")
+        _write_login(login)
     except Exception as exc:  # noqa: BLE001 — backend keyring скрыт за безопасной ошибкой
         raise CredentialError(f"Не удалось сохранить данные входа ({type(exc).__name__}).") from None
 

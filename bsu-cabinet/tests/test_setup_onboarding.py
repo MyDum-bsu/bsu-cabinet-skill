@@ -3,15 +3,17 @@
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
 import sys
 import threading
+import tomllib
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import Mock
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 import pytest
 
@@ -21,6 +23,7 @@ from bsu_cabinet.simulator import BsuSimulatorServer
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs/bsu-cabinet"
 SKILL = ROOT / ".agents/skills/bsu-cabinet"
+GUIDES = ("cabinet-map.md", "public-sources.md", "individual-plan-guide.md", "lesson-card-guide.md")
 LOGIN = {"login": "demo_teacher", "password": "demo_pass"}
 
 
@@ -93,7 +96,7 @@ def test_host_and_csrf(wizard):
 
 def test_sms_login_and_replay(wizard, capsys):
     request, _, backend, portal, thread = wizard
-    creds.LOGIN_FILE.write_text("old")
+    creds.LOGIN_FILE.write_text("old", encoding="utf-8")
     creds.LOGIN_FILE.chmod(0o644)
     initial = dict(LOGIN, csrf=token(request()))
     sms = request(initial)
@@ -101,7 +104,8 @@ def test_sms_login_and_replay(wizard, capsys):
         creds.SERVICE, LOGIN["login"], LOGIN["password"]
     )
     assert creds.stored_login() == LOGIN["login"]
-    assert stat.S_IMODE(creds.LOGIN_FILE.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(creds.LOGIN_FILE.stat().st_mode) == 0o600
     assert "Код из SMS" in sms
     request(initial, status=403)
     request({"code": "4242"}, status=403)
@@ -120,6 +124,40 @@ def test_sms_login_and_replay(wizard, capsys):
     assert not thread.is_alive()
     assert auth.check_session()["authenticated"]
     assert not any(capsys.readouterr())
+
+
+def test_save_credentials_non_posix_and_symlink_guard(tmp_path, monkeypatch):
+    backend = Mock()
+    login = tmp_path / "state/login"
+    monkeypatch.setattr(creds, "STATE_DIR", login.parent)
+    monkeypatch.setattr(creds, "LOGIN_FILE", login)
+    monkeypatch.setattr(creds, "_system_keyring", lambda: backend)
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    creds.save_credentials("тест", LOGIN["password"])
+    backend.set_password.assert_called_once_with(creds.SERVICE, "тест", LOGIN["password"])
+    assert login.read_text(encoding="utf-8") == "тест\n"
+    assert creds.stored_login() == "тест"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", Mock(side_effect=OSError))
+        with pytest.raises(creds.CredentialError):
+            creds.save_credentials("other", LOGIN["password"])
+        assert not list(login.parent.glob(".login.*.tmp"))
+        assert creds.stored_login() == "тест"
+
+    backend.reset_mock()
+    target = login.rename(tmp_path / "target")
+    try:
+        login.symlink_to(target)
+    except OSError:
+        if os.name == "posix":
+            raise
+        return  # The non-POSIX write checks above still apply without symlink privilege.
+    with pytest.raises(creds.CredentialError):
+        creds.save_credentials("other", LOGIN["password"])
+    backend.set_password.assert_not_called()
+    assert target.read_text(encoding="utf-8") == "тест\n"
 
 
 def test_redacts_errors(wizard, monkeypatch):
@@ -150,7 +188,7 @@ def test_cli_timeout(monkeypatch, capsys):
 
 
 def test_terminal_creds(monkeypatch):
-    assert "bsu-" + "browser setup" not in Path(creds.__file__).read_text()
+    assert "bsu-" + "browser setup" not in Path(creds.__file__).read_text(encoding="utf-8")
     save = Mock()
     monkeypatch.setattr(creds, "save_credentials", save)
     monkeypatch.setattr(creds.getpass, "getpass", lambda _: LOGIN["password"])
@@ -158,19 +196,47 @@ def test_terminal_creds(monkeypatch):
     save.assert_called_once_with(LOGIN["login"], LOGIN["password"])
 
 
-def test_installer(tmp_path):
+@pytest.fixture
+def installer(tmp_path):
     script = tmp_path / "install.sh"
     script.write_bytes((ROOT / "install.sh").read_bytes())
     script.chmod(0o755)
     subprocess.run(["bash", "-n", script], check=True)
     home = tmp_path / "test home"
+    source = tmp_path / ".agents/skills/bsu-cabinet"
+    for path in (home, source, tmp_path / "bsu-cabinet"):
+        path.mkdir(parents=True)
+    uv = tmp_path / "uv"
+    uv.write_text("""#!/bin/bash
+set -eu
+if [[ $1 == tool && $2 == dir ]]; then echo "$HOME/tools"; exit 0; fi
+[[ $1 == sync && $PWD == */bsu-cabinet ]]
+mkdir -p .venv/bin
+printf '%s\\n' '#!/bin/bash' '[[ $1 == check ]] && exit "$CHECK"' > .venv/bin/bsu-auth
+chmod +x .venv/bin/bsu-auth
+touch .venv/bin/bsu-{http,dump,public}
+""", encoding="utf-8")
+    uv.chmod(0o755)
+    env = dict(os.environ, HOME=str(home), PATH=f"{tmp_path}:/usr/bin:/bin", CHECK="1")
+    return script, home, source, env
+
+
+def _assert_skill_links(home, source):
+    for parent in (".agents", ".claude"):
+        link = home / parent / "skills/bsu-cabinet"
+        assert os.readlink(link) == str(source)
+        assert link.resolve(strict=True) == source
+
+
+@pytest.mark.skipif(os.name != "posix", reason="install.sh requires POSIX bash and symlinks")
+def test_installer(tmp_path, installer):
+    script, home, source, env = installer
     bin_dir = home / ".local/bin"
     skills = home / ".agents/skills"
     login = home / ".bsu-cabinet/login"
-    source = tmp_path / ".agents/skills/bsu-cabinet"
-    for path in (bin_dir, skills, login.parent, source, tmp_path / "bsu-cabinet"):
+    for path in (bin_dir, skills, login.parent):
         path.mkdir(parents=True)
-    login.write_text("unchanged")
+    login.write_text("unchanged", encoding="utf-8")
     legacy = [bin_dir / ("bsu-" + name) for name in ("browser", "cabinet")]
     legacy.extend(
         skills / ("bsu-cabinet-" + name)
@@ -178,28 +244,8 @@ def test_installer(tmp_path):
     )
     for path in legacy:
         path.symlink_to(login)
-    uv = bin_dir / "uv"
-    uv.write_text("""#!/bin/bash
-set -eu
-[[ $1 == sync && $PWD == */bsu-cabinet ]]
-mkdir -p .venv/bin
-printf '%s\\n' '#!/bin/bash' '[[ $1 == check ]] && exit "$CHECK"' > .venv/bin/bsu-auth
-chmod +x .venv/bin/bsu-auth
-touch .venv/bin/bsu-{http,dump,public}
-""")
-    uv.chmod(0o755)
-    env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:/usr/bin:/bin", CHECK="1")
-
-    public = bin_dir / "bsu-public"
-    public.write_text("keep")
-    conflict = subprocess.run(
-        [script], check=False, env=env, capture_output=True, text=True
-    )
-    assert conflict.returncode == 1 and str(public) in conflict.stderr
-    assert not public.is_symlink() and public.read_text() == "keep"
-    assert not (tmp_path / "bsu-cabinet/.venv").exists()
-    assert all(path.is_symlink() for path in legacy)
-    public.unlink()
+    (skills / "bsu-cabinet").symlink_to("/nonexistent")
+    (bin_dir / "bsu-public").symlink_to(tmp_path / "other/bsu-cabinet/.venv/bin/bsu-public")
 
     assert (
         subprocess.check_output([script], env=env, text=True)
@@ -207,23 +253,141 @@ touch .venv/bin/bsu-{http,dump,public}
         .endswith("bsu-auth setup")
     )
     assert all(not path.is_symlink() for path in legacy)
-    legacy[0].write_text("keep")
+    _assert_skill_links(home, source)
+    legacy[0].write_text("keep", encoding="utf-8")
     legacy[2].mkdir()
     env["CHECK"] = "0"
     assert "Сессия активна!" in subprocess.check_output([script], env=env, text=True)
-    assert login.read_text() == "unchanged"
-    assert legacy[0].read_text() == "keep" and legacy[2].is_dir()
-    assert (skills / "bsu-cabinet").resolve() == source
+    assert login.read_text(encoding="utf-8") == "unchanged"
+    assert legacy[0].read_text(encoding="utf-8") == "keep" and legacy[2].is_dir()
+    _assert_skill_links(home, source)
     for name in ("bsu-auth", "bsu-dump", "bsu-http", "bsu-public"):
         link = bin_dir / name
         assert link.is_symlink()
         assert link.resolve(strict=True) == tmp_path / "bsu-cabinet/.venv/bin" / name
 
 
-@pytest.mark.parametrize("filename", ["cabinet-map.md", "public-sources.md"])
+@pytest.mark.skipif(os.name != "posix", reason="install.sh requires POSIX bash and symlinks")
+@pytest.mark.parametrize("alias", ["../.agents/skills", "../.agents/./skills", "absolute"])
+def test_installer_forward_alias(installer, alias):
+    script, home, source, env = installer
+    (home / ".claude").mkdir()
+    skills = home / ".agents/skills"
+    parent = home / ".claude/skills"
+    parent.symlink_to(skills if alias == "absolute" else alias)
+    assert not skills.exists()
+    for _ in range(2):
+        output = subprocess.check_output([script], env=env, text=True)
+        assert 'export PATH="$HOME/.local/bin:$PATH"' in output
+        assert parent.is_symlink() and parent.resolve(strict=True) == skills
+        _assert_skill_links(home, source)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="install.sh requires POSIX bash and symlinks")
+@pytest.mark.parametrize("location,kind", [
+    (".claude/skills/bsu-cabinet", "file"),
+    (".claude/skills/bsu-cabinet", "dir"),
+    (".agents/skills/bsu-cabinet", "dir"),
+    (".local/bin/bsu-public", "file"),
+    (".local/bin/bsu-public", "dir"),
+    (".claude", "file"),
+    (".claude/skills", "dangling"),
+    (".agents/skills", "dangling"),
+    (".local/bin/bsu-public", "uv"),
+    (".local/bin/bsu-eval", "uv"),
+    (".local/bin/bsu-eval", "uv-custom"),
+    (".local/bin/bsu-auth", "uv-all"),
+])
+def test_installer_preflight_no_mutation(installer, location, kind):
+    script, home, _, env = installer
+    dest = home / location
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    legacy = home / ".local/bin/bsu-browser"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.symlink_to("legacy")
+    if kind == "dir":
+        dest.mkdir()
+    elif kind == "file":
+        dest.write_text("keep", encoding="utf-8")
+    elif kind == "dangling":
+        dest.symlink_to("../absent")
+    elif kind == "uv-custom":
+        dest.symlink_to(home / "tools/custom/bin/bsu-eval")
+    else:
+        names = ["bsu-auth", "bsu-http", "bsu-dump", "bsu-public", "bsu-eval"]
+        for name in names if kind == "uv-all" else [dest.name]:
+            target = home / "other/tools/mo-bsu-cabinet/bin" / name
+            if kind == "uv-all":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+            (dest.parent / name).symlink_to(target)
+
+    def snapshot():
+        return {
+            p: (p.lstat().st_ino, os.readlink(p) if p.is_symlink() else p.lstat().st_mtime_ns)
+            for p in home.rglob("*")
+        }
+
+    before = snapshot()
+    result = subprocess.run([script], check=False, env=env, capture_output=True, text=True)
+    assert result.returncode == 1 and str(dest) in result.stderr
+    if kind.startswith("uv"):
+        assert "uv tool uninstall mo-bsu-cabinet" in result.stderr
+    if dest.name == "bsu-cabinet":
+        assert "npx skills remove bsu-cabinet -g" in result.stderr
+    assert snapshot() == before
+    assert not (script.parent / "bsu-cabinet/.venv").exists()
+
+
+@pytest.mark.parametrize("filename", GUIDES)
 def test_skill_mirrors(filename):
     guide = (DOCS / filename).read_bytes()
     assert guide and guide == (SKILL / filename).read_bytes()
+    assert all(p.is_file() and not p.is_symlink() for p in SKILL.iterdir())
+
+
+def test_skill_self_contained():
+    assert [p for p in ROOT.rglob("SKILL.md") if not {".venv", ".git"}.intersection(p.parts)] == [SKILL / "SKILL.md"]
+    assert {p.name for p in SKILL.iterdir()} == {"SKILL.md", *GUIDES}
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    header, end, _ = text.partition("\n---\n")
+    assert end and header == (
+        '---\nname: bsu-cabinet\ndescription: "Кабинет преподавателя БГУ (teacher-cabinet.bsu.by), '
+        'вход по SMS, индивидуальный план (учебная нагрузка, НИР, методработа), рейтинг ППС, '
+        'карточки занятий / КАР, расписание ФПМИ и поиск программ и публикаций в ЭБ БГУ."'
+    )
+    for path in SKILL.glob("*.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "docs/bsu-cabinet/" not in text
+        for target in re.findall(r"\[[^\]]*\]\(([^)]*)\)", text):
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            relative = unquote(target.partition("#")[0])
+            assert not relative.startswith("/") and "\\" not in relative
+            assert ".." not in Path(relative).parts
+            resolved = (path.parent / relative).resolve(strict=True)
+            assert resolved.is_relative_to(SKILL) and resolved.is_file()
+
+
+def test_claude_plugin_manifests():
+    directory = ROOT / ".claude-plugin"
+    plugin = json.loads((directory / "plugin.json").read_text(encoding="utf-8"))
+    marketplace = json.loads((directory / "marketplace.json").read_text(encoding="utf-8"))
+    assert marketplace["name"] == "bsu-cabinet-skill"
+    (entry,) = marketplace["plugins"]
+    assert entry["name"] == plugin["name"] == "bsu-cabinet"
+    assert entry["source"] == "./"
+    assert not {"strict", "skills", "version"}.intersection(entry)
+    project = tomllib.loads((ROOT / "bsu-cabinet/pyproject.toml").read_text(encoding="utf-8"))
+    assert plugin["version"] == project["project"]["version"]
+    assert plugin["skills"] == ["./.agents/skills/bsu-cabinet"]
+    (relative,) = plugin["skills"]
+    assert ".." not in relative and "\\" not in relative
+    directory = (ROOT / relative).resolve(strict=True)
+    assert directory == SKILL and directory.is_relative_to(ROOT)
+    assert (directory / "SKILL.md").is_file()
+    for profile in (marketplace["owner"], plugin["author"]):
+        assert profile["name"] == "MyDum-bsu" and "@" not in json.dumps(profile)
 
 
 def test_no_retired_workflows():
@@ -232,7 +396,7 @@ def test_no_retired_workflows():
         for path in tree.rglob("*"):
             if path.is_file():
                 assert not retired.search(path.read_bytes()), path.relative_to(ROOT)
-    lessons = (DOCS / "lesson-card-guide.md").read_text()
+    lessons = (DOCS / "lesson-card-guide.md").read_text(encoding="utf-8")
     for term in (
         "bsu-public schedule-index",
         "bsu-public schedule-find",
@@ -242,17 +406,18 @@ def test_no_retired_workflows():
         "ordinal",
     ):
         assert term in lessons
-    assert "bsu-dump xlsx" in (DOCS / "individual-plan-guide.md").read_text()
+    assert "bsu-dump xlsx" in (DOCS / "individual-plan-guide.md").read_text(encoding="utf-8")
 
 
 def test_documented_entry_points():
-    skill = (SKILL / "SKILL.md").read_text()
-    for text in (
-        skill,
-        (DOCS / "runbook.md").read_text(),
-        (ROOT / "README.md").read_text(),
-    ):
+    skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for text in (skill, (DOCS / "runbook.md").read_text(encoding="utf-8"), readme):
         for name in (
+            'uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"',
+            "uv tool update-shell",
+            "uv tool dir --bin",
+            "uv tool upgrade mo-bsu-cabinet",
             "bsu-auth",
             "bsu-http",
             "bsu-dump",
@@ -260,20 +425,24 @@ def test_documented_entry_points():
             "public-sources.md",
         ):
             assert name in text
-    for path in (
-        SKILL / "cabinet-map.md",
-        SKILL / "public-sources.md",
-        DOCS / "individual-plan-guide.md",
-        DOCS / "lesson-card-guide.md",
+    for guide in GUIDES:
+        assert f"({guide})" in skill
+    for command in (
+        "npx skills add MyDum-bsu/bsu-cabinet-skill -g",
+        "/plugin marketplace add MyDum-bsu/bsu-cabinet-skill",
+        "/plugin install bsu-cabinet@bsu-cabinet-skill",
     ):
-        assert f"({os.path.relpath(path, SKILL)})" in skill
+        assert command in readme
+    assert "Никогда не запускай `./install.sh` из кэша плагина" in skill
+    assert "plugins/cache" in skill
     for term in ("BSU_STATE_DIR", "cache/public/", "Git", "--no-cache"):
         assert term in skill
 
 
 @pytest.fixture(scope="module")
 def inventory():
-    cli = Path(sys.executable).with_name("bsu-public")
+    cli = shutil.which("bsu-public", path=str(Path(sys.executable).parent))
+    assert cli is not None
     doc = json.loads(subprocess.check_output([cli, "sources"]))
     assert doc["schema"] == "bsu.sources/1" and doc["status"] == "ok"
     data = doc["data"]
@@ -287,7 +456,7 @@ def inventory():
         "regulations",
         "departments",
     }
-    guide = (DOCS / "public-sources.md").read_text()
+    guide = (DOCS / "public-sources.md").read_text(encoding="utf-8")
     for entry in sources.values():
         for field in ("url", "access", "verified_on"):
             assert entry[field] and entry[field] in guide

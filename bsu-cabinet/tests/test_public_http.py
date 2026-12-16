@@ -141,8 +141,9 @@ def test_cache_origin_permissions_refresh_and_ttl(tmp_path, monkeypatch):
             assert get(client, ELIB + "/x", limit=3) == b"one"
             folder = tmp_path / "state/cache/public"
             path = folder / hashlib.sha256(f"elib:{base}/x".encode()).hexdigest()
-            assert folder.stat().st_mode & 0o777 == 0o700
-            assert path.stat().st_mode & 0o777 == 0o600
+            if os.name == "posix":
+                assert folder.stat().st_mode & 0o777 == 0o700
+                assert path.stat().st_mode & 0o777 == 0o600
             routes["/x"] = (200, b"two")
             assert get(client, ELIB + "/x") == b"one"
             os.utime(path, (1, 1))
@@ -162,7 +163,12 @@ def test_cache_refuses_git_and_symlink(tmp_path, monkeypatch, capsys, link):
     root = repo
     if link:
         root = tmp_path / "alias"
-        root.symlink_to(repo, target_is_directory=True)
+        try:
+            root.symlink_to(repo, target_is_directory=True)
+        except OSError:
+            if os.name == "posix":
+                raise
+            pytest.skip("symlinks unavailable without privilege on Windows")
     with public_server(monkeypatch, tmp_path, {"/x": (200, b"ok")}) as (_, seen):
         monkeypatch.setenv("BSU_STATE_DIR", str(root / "absent/state"))
         with http.PublicHttpClient("elib") as client:
