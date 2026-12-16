@@ -195,7 +195,7 @@ class _MockPublicServer(ThreadingHTTPServer):
                 with mock._lock:
                     mock._requests.append({
                         "method": self.command, "path": url.path, "query": url.query, "status": int(code),
-                        "has_auth_headers": bool(self.headers.get("Cookie") or self.headers.get("Authorization")),
+                        "has_auth_headers": "Cookie" in self.headers or "Authorization" in self.headers,
                     })
                 super().send_response(code, message)
 

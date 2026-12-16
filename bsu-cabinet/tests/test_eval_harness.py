@@ -1150,12 +1150,17 @@ def test_s7_rejects_temporary_row_loss_even_after_restore(s7_case, change):
     ("Cookie", "/simple-search", 200),
     ("Authorization", "/missing", 404),
 ])
-def test_s7_public_auth_headers_fail_without_logging_values(s7_case, header, target, status):
+@pytest.mark.parametrize("empty_first", [False, True], ids=["single", "empty-first-duplicate"])
+def test_s7_public_auth_headers_fail_without_logging_values(s7_case, header, target, status, empty_first):
     runner = _runner_mod()
     with runner._MockPublicServer(s7_case["scenario"].expected) as server:
         connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
         try:
-            connection.request("GET", target, headers={header: "synthetic-marker"})
+            connection.putrequest("GET", target)
+            if empty_first:
+                connection.putheader(header.lower(), "")
+            connection.putheader(header, "synthetic-marker")
+            connection.endheaders()
             with connection.getresponse() as response:
                 response.read()
         finally:
