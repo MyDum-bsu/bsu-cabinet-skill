@@ -9,10 +9,10 @@ fi
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 bin="$HOME/.local/bin"
 skills="$HOME/.agents/skills"
-commands=(bsu-auth bsu-http bsu-dump)
+commands=(bsu-auth bsu-http bsu-dump bsu-public)
 mkdir -p "$bin" "$skills"
 
-for dest in "$bin"/bsu-{auth,http,dump} "$skills/bsu-cabinet"; do
+for dest in "$bin"/bsu-{auth,http,dump,public} "$skills/bsu-cabinet"; do
     if [[ -e "$dest" && ! -L "$dest" ]]; then
         echo "Установка остановлена. На месте ссылки уже есть файл или каталог $dest" >&2
         exit 1
