@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -482,12 +484,17 @@ def test_pdftotext_fallback_counts_all_pages_but_returns_only_requested_pages(mo
 
 
 @pytest.mark.parametrize("limit,total,truncated", [(1, None, True), (3, 3, False)])
-def test_pdftotext_probes_next_page_when_pdfinfo_missing(tmp_path, monkeypatch, limit, total, truncated):
-    converter = shutil.which("pdftotext")
-    if not converter:
+def test_pdftotext_probes_next_page_when_pdfinfo_missing(monkeypatch, limit, total, truncated):
+    if not shutil.which("pdftotext"):
         pytest.skip("pdftotext not installed")
-    (tmp_path / "pdftotext").symlink_to(converter)
-    monkeypatch.setenv("PATH", str(tmp_path))
+    real_run = subprocess.run
+
+    def without_pdfinfo(cmd, *args, **kwargs):
+        if cmd and cmd[0] == "pdfinfo":
+            raise FileNotFoundError("pdfinfo")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(elib.subprocess, "run", without_pdfinfo)
 
     def broken(*args):
         raise ValueError
@@ -496,3 +503,28 @@ def test_pdftotext_probes_next_page_when_pdfinfo_missing(tmp_path, monkeypatch, 
     pdf = elib._extract(_pdf(count=3), limit, 1000)
     assert pdf["pagesTotal"] == total and pdf["truncated"] is truncated
     assert pdf["pagesExtracted"] == pdf["text"].count("Demo syllabus") == limit
+
+
+def test_pdftotext_fallback_normalizes_windows_crlf(monkeypatch):
+    blob = _pdf(count=3)
+
+    def broken(*args):
+        raise ValueError
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "pdfinfo":
+            assert Path(cmd[1]).read_bytes() == blob
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"Pages: 3\r\n")
+        assert cmd[:-2] == ["pdftotext", "-enc", "UTF-8", "-f", "1", "-l", "2"]
+        assert Path(cmd[-2]).read_bytes() == blob
+        Path(cmd[-1]).write_bytes(b"1. Demo\r\n\f2. Next\r\n\f")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(elib, "PdfReader", broken)
+    monkeypatch.setattr(elib.shutil, "which", lambda name: name)
+    monkeypatch.setattr(elib.subprocess, "run", run)
+    pdf = elib._extract(blob, 2, 1000)
+    assert pdf["pagesTotal"] == 3 and pdf["pagesExtracted"] == 2
+    assert pdf["truncated"] is True
+    assert pdf["text"] == "1. Demo\n\n2. Next"
+    assert pdf["headings"] == ["1. Demo", "2. Next"]

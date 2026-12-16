@@ -7,9 +7,11 @@ import io
 import re
 import shutil
 import subprocess
+import tempfile
 from collections import defaultdict
 from contextlib import nullcontext
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
 from pypdf import PdfReader
@@ -322,14 +324,14 @@ _HEADING = re.compile(
 )
 
 
-def _pdf_page_count(blob):
+def _pdf_page_count(pdf_path: Path):
     try:
         info = subprocess.run(
-            ["pdfinfo", "-"], input=blob, capture_output=True, check=True, timeout=15,
+            ["pdfinfo", str(pdf_path)], capture_output=True, check=True, timeout=15, shell=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    match = re.search(rb"^Pages:\s*([0-9]+)\s*$", info.stdout, re.MULTILINE)
+    match = re.search(rb"^Pages:\s*([0-9]+)\s*\r?$", info.stdout, re.MULTILINE)
     return int(match[1]) if match else None
 
 
@@ -351,22 +353,27 @@ def _extract(blob, max_pages, max_chars):
     except Exception:  # noqa: BLE001 - fallback on any PDF parser failure
         if not shutil.which("pdftotext"):
             return None
-        if total is None:
-            total = _pdf_page_count(blob)
-        # If pdfinfo is unavailable, probe one extra page without returning it.
-        limit = max_pages + 1 if total is None else max_pages
         try:
-            result = subprocess.run(
-                ["pdftotext", "-f", "1", "-l", str(limit), "-", "-"],
-                input=blob,
-                capture_output=True,
-                check=True,
-                timeout=15,
-                shell=False,
-            )
+            # Windows Poppler builds may treat stdin as text, corrupting PDF bytes.
+            with tempfile.TemporaryDirectory() as tmp:
+                pdf_path = Path(tmp) / "doc.pdf"
+                out_path = Path(tmp) / "out.txt"
+                pdf_path.write_bytes(blob)
+                if total is None:
+                    total = _pdf_page_count(pdf_path)
+                # If pdfinfo is unavailable, probe one extra page without returning it.
+                limit = max_pages + 1 if total is None else max_pages
+                subprocess.run(
+                    ["pdftotext", "-enc", "UTF-8", "-f", "1", "-l", str(limit), str(pdf_path), str(out_path)],
+                    capture_output=True,
+                    check=True,
+                    timeout=15,
+                    shell=False,
+                )
+                text = out_path.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
         except (OSError, subprocess.SubprocessError):
             return None
-        pages = result.stdout.decode("utf-8", errors="replace").removesuffix("\f").split("\f")
+        pages = text.removesuffix("\f").split("\f")
         if total is None:
             more_pages = len(pages) > max_pages
             if not more_pages:
