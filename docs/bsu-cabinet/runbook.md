@@ -4,10 +4,10 @@
 
 Нужны Git и [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-**Без клона (Linux / macOS / Windows).** Для любого агента выполните `npx skills add MyDum-bsu/bsu-cabinet-skill -g`. Альтернатива для Claude Code без Node.js: `/plugin marketplace add MyDum-bsu/bsu-cabinet-skill`, затем `/plugin install bsu-cabinet@bsu-cabinet-skill`. Не запускайте `./install.sh` из кэша плагина. Установите CLI отдельно:
+**Без клона (Linux / macOS / Windows).** Для любого агента выполните `npx skills add amidrent/bsu-cabinet-skill -g`. Альтернатива для Claude Code без Node.js: `/plugin marketplace add amidrent/bsu-cabinet-skill`, затем `/plugin install bsu-cabinet@bsu-cabinet-skill`. Не запускайте `./install.sh` из кэша плагина. Установите CLI отдельно:
 
 ```bash
-uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
+uv tool install "git+https://github.com/amidrent/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
 uv tool update-shell
 ```
 

@@ -485,7 +485,7 @@ def test_claude_plugin_manifests():
     assert directory == SKILL and directory.is_relative_to(ROOT)
     assert (directory / "SKILL.md").is_file()
     for profile in (marketplace["owner"], plugin["author"]):
-        assert profile["name"] == "MyDum-bsu" and "@" not in json.dumps(profile)
+        assert profile["name"] == "amidrent" and "@" not in json.dumps(profile)
 
 
 def test_no_retired_workflows():
@@ -512,7 +512,7 @@ def test_documented_entry_points():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for text in (skill, (DOCS / "runbook.md").read_text(encoding="utf-8"), readme):
         for name in (
-            'uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"',
+            'uv tool install "git+https://github.com/amidrent/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"',
             "uv tool update-shell",
             "uv tool dir --bin",
             "uv tool upgrade mo-bsu-cabinet",
@@ -526,8 +526,8 @@ def test_documented_entry_points():
     for guide in GUIDES:
         assert f"({guide})" in skill
     for command in (
-        "npx skills add MyDum-bsu/bsu-cabinet-skill -g",
-        "/plugin marketplace add MyDum-bsu/bsu-cabinet-skill",
+        "npx skills add amidrent/bsu-cabinet-skill -g",
+        "/plugin marketplace add amidrent/bsu-cabinet-skill",
         "/plugin install bsu-cabinet@bsu-cabinet-skill",
     ):
         assert command in readme

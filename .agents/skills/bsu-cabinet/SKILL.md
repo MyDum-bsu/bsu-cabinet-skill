@@ -35,7 +35,7 @@ description: "Кабинет преподавателя БГУ (teacher-cabinet.
 **Отдельный навык skills.sh или плагин Claude Code (по умолчанию, Linux, macOS, Windows).** Никогда не запускай `./install.sh` из кэша плагина `~/.claude/plugins/cache/...`, даже если скрипт там есть. Установи CLI отдельно:
 
 ```bash
-uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
+uv tool install "git+https://github.com/amidrent/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
 uv tool update-shell
 ```
 

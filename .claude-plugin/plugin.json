@@ -3,9 +3,9 @@
   "version": "0.2.0",
   "description": "Кабинет преподавателя БГУ (teacher-cabinet.bsu.by): вход по SMS, индивидуальный план, рейтинг ППС, карточки занятий (КАР), расписание ФПМИ и поиск в ЭБ БГУ.",
   "author": {
-    "name": "MyDum-bsu"
+    "name": "amidrent"
   },
-  "repository": "https://github.com/MyDum-bsu/bsu-cabinet-skill",
+  "repository": "https://github.com/amidrent/bsu-cabinet-skill",
   "keywords": ["bsu", "fpmi", "teacher-cabinet", "elib", "schedule"],
   "skills": ["./.agents/skills/bsu-cabinet"]
 }

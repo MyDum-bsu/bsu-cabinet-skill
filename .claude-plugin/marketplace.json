@@ -1,7 +1,7 @@
 {
   "name": "bsu-cabinet-skill",
   "owner": {
-    "name": "MyDum-bsu"
+    "name": "amidrent"
   },
   "metadata": {
     "description": "Навык и CLI-инструменты для кабинета преподавателя БГУ и публичных источников ФПМИ.",

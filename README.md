@@ -19,18 +19,18 @@
 
 Для Claude Code, Codex, Cursor и Antigravity на Linux, macOS и Windows установите [uv](https://docs.astral.sh/uv/getting-started/installation/) и Git. Подключите навык **одним** из способов:
 
-- Через skills.sh для любого агента: `npx skills add MyDum-bsu/bsu-cabinet-skill -g`.
+- Через skills.sh для любого агента: `npx skills add amidrent/bsu-cabinet-skill -g`.
 - В Claude Code без Node.js и `npx` выполните:
 
   ```text
-  /plugin marketplace add MyDum-bsu/bsu-cabinet-skill
+  /plugin marketplace add amidrent/bsu-cabinet-skill
   /plugin install bsu-cabinet@bsu-cabinet-skill
   ```
 
 Навык содержит инструкции. Команды CLI установите отдельно в терминале:
 
 ```bash
-uv tool install "git+https://github.com/MyDum-bsu/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
+uv tool install "git+https://github.com/amidrent/bsu-cabinet-skill.git#subdirectory=bsu-cabinet"
 uv tool update-shell
 ```
 
@@ -47,7 +47,7 @@ uv tool update-shell
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-git clone https://github.com/MyDum-bsu/bsu-cabinet-skill.git && \
+git clone https://github.com/amidrent/bsu-cabinet-skill.git && \
   cd bsu-cabinet-skill && ./install.sh && bsu-auth setup
 ```
 
